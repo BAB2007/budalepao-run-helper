@@ -1,0 +1,31 @@
+# 构建产物
+*.idsig
+*.dex
+*.class
+__pycache__/
+*.pyc
+
+# 签名密钥 —— 千万别外传
+*.keystore
+*.jks
+
+# 抓包 / 调试产物
+*.har
+*.pcap
+*.log
+work/
+
+# IDE / 本机设置
+.idea/
+*.iml
+.gradle/
+local.properties
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ★ 例外：仓库里必须留**一份**给用户直接下载的安装包（文件名带版本号）。
+#   上面没收 `*.apk`，但下面这条明着写出来，免得以后有人手滑加进去。
+!宇达步道乐跑助手_通用版/宇达步道乐跑助手_通用版-v*.apk
