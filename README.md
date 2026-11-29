@@ -12,7 +12,9 @@
 * 包名 `com.ledao.univ`，和步道乐跑官方客户端不冲突，装在一台机器上互不影响。
 * 同一个签名，后续版本**直接覆盖安装**：身份、照片、设置、日志都还在，不用重新提取。
 * 软件里更新：**☰ → 🔄 更新 → 检查新版本**；下面还有一颗直达仓库下载页的键（换过签名时用它）。
-* 仓库：<https://github.com/BAB2007/budalepao-run-helper> ｜ <https://gitee.com/BAB2007/budalepao-run-helper>
+* 仓库：<https://github.com/BAB2007/budalepao-run-helper>（右上 **Code → Download ZIP** 也能拿到包）
+* 打不开 GitHub 的时候：**直接在软件里点「立即更新」** —— 软件内下载会自动挑能通的那个源，
+  连不上会自己跳过（Gitee 镜像优先），不会卡着不动
 
 ## 二、软件介绍
 
