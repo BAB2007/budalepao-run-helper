@@ -25,6 +25,7 @@
   而「beforeRun 不给刷脸字段」的学校走的是 `saveView()`（不写 `raw`）—— 于是在这类学校上，
   「刷新点」拉回来的新点表重启就丢，退回旧表。现在点表带自己的时间戳单独落盘（`zone_pts_at`），
   读取时「谁新听谁的」，换跑区 / 换校区后旧点表自动作废。
+* **更新源搬回 GitHub**：Gitee 那两个库 2026-11-30 起已经 404 / 403（`account has been blocked or destroyed`），清单和安装包全放在 GitHub 上；软件内更新按 **GitHub Raw → jsDelivr** 试。侧边栏原来那三颗指向 Gitee 的按钮（仓库 / 主页 / 一键下载）改成 GitHub 的 Releases 与 Issues，点进去不会再是 404。
 * 其余功能与 5.0.19 完全一致。
 
 ## v5.0.19 — 2026-11-29
