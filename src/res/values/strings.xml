@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">步道乐跑助手（通用版）</string>
+    <string name="app_version">v5.0.23</string>
+    <string name="run_time_rule">仅可以在6~22点间进行校园跑，尽量避开晚饭高峰期</string>
+</resources>

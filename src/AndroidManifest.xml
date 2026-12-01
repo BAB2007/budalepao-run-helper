@@ -1,0 +1,94 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+  步道乐跑助手（通用版）· v5.0.23
+  =========================================================================
+  与「步道乐跑」安卓客户端 v1.0.65 的关系：
+    · 源码来自 v1.0.65 的 dex 反编译，包名独立（com.ledao.univ），可与客户端同机共存
+    · 三项二次开发：① 规则预拉取 + 刷脸模块按规则移除/保留
+                    ② 手动规划路线（替代「可跑区 / 换路线」）
+                    ③ 按路线自动规划步频
+  =========================================================================
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:versionCode="523"
+    android:versionName="5.0.23"
+    package="com.ledao.univ">
+
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
+    <uses-permission android:name="android.permission.GET_TASKS"/>
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+
+    <uses-sdk
+        android:minSdkVersion="21"
+        android:targetSdkVersion="28"/>
+
+    <application
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="true"
+        android:roundIcon="@mipmap/ic_launcher">
+
+        <activity
+            android:label="@string/app_name"
+            android:name="com.ledao.univ.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="screenSize|orientation|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+
+        <!-- 路线规划：全屏手绘界面（点地图下栏「规划路线」进来） -->
+        <activity
+            android:label="规划路线"
+            android:name="com.ledao.univ.RouteSketchActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:configChanges="screenSize|orientation|keyboardHidden"/>
+
+        <!-- 人脸上传：独立一页（顶部本校规则，按 run_face_verify_config 自动生成人脸框） -->
+        <activity
+            android:label="人脸上传"
+            android:name="com.ledao.univ.FaceUploadActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:configChanges="screenSize|orientation|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"/>
+
+        <service
+            android:name="com.ledao.univ.SniffGuard"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync"/>
+
+        <service
+            android:name="com.ledao.univ.ProxyVpn"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.VpnService"/>
+            </intent-filter>
+        </service>
+
+        <provider
+            android:name="com.ledao.univ.ApkProvider"
+            android:exported="false"
+            android:authorities="com.ledao.univ.apk"
+            android:grantUriPermissions="true"/>
+    </application>
+</manifest>
