@@ -283,8 +283,11 @@ public class LocalProxy {
                     if (!isTarget(str)) {
                         localProxy2 = this;
                         try {
+                            /* ★ v5.0.43：tunnel() 之后不能 close(socket)（旧版没有这一行）——
+                               tunnel 只是把两条 relay 线程丢进线程池就返回，这里一关，
+                               所有非 *.lptiyu.com 的 HTTPS（微信/浏览器/其它 App）立刻断 = 手机断网。
+                               两边 socket 由 relay 线程在 finally 里关闭。 */
                             localProxy2.tunnel(socket, inputStream, outputStream, str, i);
-                            close(socket);
                             return;
                         } catch (Exception e5) {
                             Exception e = e5;
@@ -495,10 +498,10 @@ public class LocalProxy {
     }
 
     private static boolean isTarget(String str) {
-        if (str != null) {
-            return str.endsWith(".lptiyu.com") || str.equals("lptiyu.com");
-        }
-        return false;
+        /* 只对 api2.lptiyu.com 做中间人（步道乐跑所有 API 都走它，证书是 xUtils trust-all）。
+           其它 *.lptiyu.com（data.lptiyu.com 图片 CDN 等）用系统证书校验，中间人会 SSLHandshakeException
+           → 图片全挂 + 日志刷屏 → 这些域名走纯隧道直通。 */
+        return str != null && "api2.lptiyu.com".equalsIgnoreCase(str);
     }
 
     static /* synthetic */ void lambda$tunnel$0(InputStream inputStream, Socket socket, Socket socket2) {
@@ -581,24 +584,27 @@ public class LocalProxy {
                 break;
             }
             String trim = readLine2.trim();
-            if (!trim.isEmpty()) {
-                try {
-                    int parseInt = Integer.parseInt(trim.split(";")[0].trim(), 16);
-                    if (parseInt == 0) {
-                        do {
-                            readLine = readLine(inputStream);
-                            if (readLine == null) {
-                                break;
-                            }
-                        } while (readLine.length() > 0);
-                    } else {
-                        byte[] readN = readN(inputStream, parseInt);
-                        byteArrayOutputStream.write(readN, 0, readN.length);
-                        readLine(inputStream);
-                    }
-                } catch (Exception unused) {
-                }
+            if (trim.isEmpty()) {
+                continue;
             }
+            int parseInt;
+            try {
+                parseInt = Integer.parseInt(trim.split(";")[0].trim(), 16);
+            } catch (Exception unused) {
+                break;
+            }
+            if (parseInt == 0) {
+                do {
+                    readLine = readLine(inputStream);
+                    if (readLine == null) {
+                        break;
+                    }
+                } while (readLine.length() > 0);
+                break;
+            }
+            byte[] readN = readN(inputStream, parseInt);
+            byteArrayOutputStream.write(readN, 0, readN.length);
+            readLine(inputStream);
         }
         return byteArrayOutputStream.toByteArray();
     }
@@ -732,183 +738,162 @@ public class LocalProxy {
     /*
         Code decompiled incorrectly, please refer to instructions dump.
     */
-    private void serveHttp(InputStream inputStream, OutputStream outputStream, InputStream inputStream2, OutputStream outputStream2, String str) throws IOException {
-        String readLine = null;
-        String str2 = null;
-        StringBuilder sb = null;
-        String readLine2 = null;
-        boolean z = false;
-        LocalProxy localProxy = null;
-        int i = 0;
-        int i2 = 0;
-        LocalProxy localProxy2 = this;
-        OutputStream outputStream3 = outputStream2;
-        while (localProxy2.running && (readLine = readLine(inputStream)) != null) {
-            if (!readLine.trim().isEmpty()) {
-                StringBuilder sb2 = new StringBuilder();
-                int i3 = -1;
-                boolean z2 = false;
+    private void serveHttp(InputStream cin, OutputStream cout, InputStream uin, OutputStream uout, String host) throws IOException {
+        /* ★ v5.0.42：按「发布库」那份干净实现重写（原 app5 版是 JADX 反编译整理，回包控制流被搞反：
+           readLine2 != null 就 break，回包从没转发给步道乐跑 → 「服务器开了点小差」+ 抓不到回包/令牌） */
+        while (this.running) {
+            String reqLine = readLine(cin);
+            if (reqLine == null) {
+                return;
+            }
+            if (reqLine.trim().isEmpty()) {
+                continue;
+            }
+            StringBuilder hdr = new StringBuilder();
+            String line;
+            int contentLength = -1;
+            boolean reqChunked = false;
+            while ((line = readLine(cin)) != null && line.length() > 0) {
+                String lc = line.toLowerCase(Locale.US);
+                if (lc.startsWith("content-length:")) {
+                    try {
+                        contentLength = Integer.parseInt(line.split(":")[1].trim());
+                    } catch (Exception unused) {
+                    }
+                }
+                if (lc.startsWith("transfer-encoding:") && lc.contains("chunked")) {
+                    reqChunked = true;
+                }
+                if (lc.startsWith("proxy-connection:")) {
+                    continue;
+                }
+                hdr.append(line).append("\r\n");
+            }
+            byte[] body = new byte[0];
+            if (reqChunked) {
+                body = readChunkedBody(cin);
+            } else if (contentLength > 0) {
+                body = readN(cin, contentLength);
+            }
+            try {
+                String b = new String(body, "UTF-8");
+                if (b.length() > 0 && host != null) {
+                    this.hits.incrementAndGet();
+                    http2(host, reqLine, b, hdr.toString());
+                }
+            } catch (Throwable unused) {
+            }
+
+            /* 转发给真实服务器 */
+            uout.write((reqLine + "\r\n").getBytes("UTF-8"));
+            if (reqChunked) {
+                /* chunked 请求体已还原成裸字节：丢掉 Transfer-Encoding / Content-Length，改写成 Content-Length */
+                for (String hl : hdr.toString().split("\r\n")) {
+                    if (hl.trim().isEmpty()) {
+                        continue;
+                    }
+                    String lc = hl.toLowerCase(Locale.US);
+                    if (lc.startsWith("transfer-encoding:") || lc.startsWith("content-length:")) {
+                        continue;
+                    }
+                    uout.write((hl + "\r\n").getBytes("UTF-8"));
+                }
+                uout.write(("Content-Length: " + body.length + "\r\n").getBytes("UTF-8"));
+            } else {
+                uout.write(hdr.toString().getBytes("UTF-8"));
+            }
+            uout.write("\r\n".getBytes("UTF-8"));
+            if (body.length > 0) {
+                uout.write(body);
+            }
+            uout.flush();
+
+            /* 回传响应 */
+            String status = readLine(uin);
+            if (status == null) {
+                return;
+            }
+            StringBuilder rh = new StringBuilder();
+            int rlen = -1;
+            boolean chunked = false;
+            boolean gz = false;
+            while ((line = readLine(uin)) != null && line.length() > 0) {
+                String lc = line.toLowerCase(Locale.US);
+                if (lc.startsWith("content-length:")) {
+                    try {
+                        rlen = Integer.parseInt(line.split(":")[1].trim());
+                    } catch (Exception unused) {
+                    }
+                }
+                if (lc.startsWith("transfer-encoding:") && lc.contains("chunked")) {
+                    chunked = true;
+                }
+                if (lc.startsWith("content-encoding:") && lc.contains("gzip")) {
+                    gz = true;
+                }
+                if (lc.startsWith("connection:")) {
+                    continue;
+                }
+                rh.append(line).append("\r\n");
+            }
+            boolean untilClose = (!chunked && rlen < 0);
+            cout.write((status + "\r\n").getBytes("UTF-8"));
+            cout.write(rh.toString().getBytes("UTF-8"));
+            cout.write((untilClose ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n").getBytes("UTF-8"));
+            cout.flush();
+            if (chunked) {
+                /* chunked 回包：逐块原样转发，同时收集起来交给 resp() 抓令牌 */
+                ByteArrayOutputStream cap = new ByteArrayOutputStream();
                 while (true) {
-                    String readLine3 = readLine(inputStream);
-                    str2 = "content-length:";
-                    if (readLine3 == null || readLine3.length() <= 0) {
-                        break;
-                    }
-                    boolean z3 = z2;
-                    String lowerCase = readLine3.toLowerCase(Locale.US);
-                    if (lowerCase.startsWith("content-length:")) {
-                        try {
-                            i3 = Integer.parseInt(readLine3.split(":")[1].trim());
-                        } catch (Exception unused) {
-                        }
-                    }
-                    z = (lowerCase.startsWith("transfer-encoding:") && lowerCase.contains("chunked")) ? true : z3;
-                    if (!lowerCase.startsWith("proxy-connection:")) {
-                        sb2.append(readLine3);
-                        sb2.append("\r\n");
-                    }
-                    z2 = z;
-                }
-                boolean z4 = z2;
-                byte[] bArr = new byte[0];
-                if (z4) {
-                    bArr = readChunkedBody(inputStream);
-                } else if (i3 > 0) {
-                    bArr = readN(inputStream, i3);
-                }
-                try {
-                    String str3 = new String(bArr, "UTF-8");
-                    if (str3.length() <= 0 || str == null) {
-                        sb = sb2;
-                    } else {
-                        sb = sb2;
-                        try {
-                            localProxy2.hits.incrementAndGet();
-                            localProxy2.http2(str, readLine, str3, sb.toString());
-                        } catch (Exception unused2) {
-                            outputStream3.write((readLine + "\r\n").getBytes("UTF-8"));
-                            if (z4) {
-                            }
-                            outputStream3.write("\r\n".getBytes("UTF-8"));
-                            if (bArr.length > 0) {
-                            }
-                            outputStream3.flush();
-                            readLine2 = readLine(inputStream2);
-                            if (readLine2 != null) {
-                            }
-                        }
-                    }
-                } catch (Exception unused3) {
-                    sb = sb2;
-                }
-                outputStream3.write((readLine + "\r\n").getBytes("UTF-8"));
-                if (z4) {
-                    outputStream3.write(sb.toString().getBytes("UTF-8"));
-                } else {
-                    String[] split = sb.toString().split("\r\n");
-                    int length = split.length;
-                    int i4 = 0;
-                    while (i4 < length) {
-                        int i5 = i4;
-                        String str4 = split[i5];
-                        if (str4.trim().isEmpty()) {
-                            i2 = length;
-                        } else {
-                            i2 = length;
-                            if (!str4.toLowerCase(Locale.US).startsWith("transfer-encoding:") && !str4.toLowerCase(Locale.US).startsWith("content-length:")) {
-                                outputStream3.write((str4 + "\r\n").getBytes("UTF-8"));
-                            }
-                        }
-                        i4 = i5 + 1;
-                        length = i2;
-                    }
-                    outputStream3.write(("Content-Length: " + bArr.length + "\r\n").getBytes("UTF-8"));
-                }
-                outputStream3.write("\r\n".getBytes("UTF-8"));
-                if (bArr.length > 0) {
-                    outputStream3.write(bArr);
-                }
-                outputStream3.flush();
-                readLine2 = readLine(inputStream2);
-                if (readLine2 != null) {
-                    break;
-                }
-                StringBuilder sb3 = new StringBuilder();
-                boolean z5 = false;
-                int i6 = -1;
-                boolean z6 = false;
-                while (true) {
-                    String readLine4 = readLine(inputStream2);
-                    if (readLine4 == null || readLine4.length() <= 0) {
-                        break;
-                    }
-                    String lowerCase2 = readLine4.toLowerCase(Locale.US);
-                    if (lowerCase2.startsWith(str2)) {
-                        try {
-                            i6 = Integer.parseInt(readLine4.split(":")[1].trim());
-                        } catch (Exception unused4) {
-                        }
-                    }
-                    if (lowerCase2.startsWith("transfer-encoding:") && lowerCase2.contains("chunked")) {
-                        z6 = true;
-                    }
-                    String str5 = str2;
-                    if (lowerCase2.startsWith("content-encoding:") && lowerCase2.contains("gzip")) {
-                        z5 = true;
-                    }
-                    if (!lowerCase2.startsWith("connection:")) {
-                        sb3.append(readLine4);
-                        sb3.append("\r\n");
-                    }
-                    str2 = str5;
-                }
-                z = !z6 && i6 < 0;
-                outputStream.write((readLine2 + "\r\n").getBytes("UTF-8"));
-                outputStream.write(sb3.toString().getBytes("UTF-8"));
-                outputStream.write((z ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n").getBytes("UTF-8"));
-                outputStream.flush();
-                if (z6) {
-                    relayChunked(inputStream2, outputStream);
-                    return;
-                }
-                {
-                    if (i6 > 0) {
-                        byte[] readN = readN(inputStream2, i6);
-                        outputStream.write(readN);
-                        if (str != null) {
-                            try {
-                                if (str.contains("lptiyu")) {
-                                    String decodeMaybeGzip = decodeMaybeGzip(readN, z5);
-                                    localProxy = this;
-                                    try {
-                                        localProxy.resp(str, readLine, decodeMaybeGzip);
-                                    } catch (Exception unused7) {
-                                        outputStream.flush();
-                                        if (z) {
-                                        }
-                                    }
-                                }
-                            } catch (Exception unused8) {
-                                localProxy = this;
-                            }
-                        }
-                    } else {
-                        localProxy = this;
-                        if (z) {
-                            relay(inputStream2, outputStream);
-                        }
-                    }
-                    outputStream.flush();
-                    if (z) {
+                    String sz = readLine(uin);
+                    if (sz == null) {
                         return;
                     }
-                    localProxy2 = localProxy;
-                    outputStream3 = outputStream2;
+                    cout.write((sz + "\r\n").getBytes("UTF-8"));
+                    int n;
+                    try {
+                        n = Integer.parseInt(sz.trim().split(";")[0], 16);
+                    } catch (Exception unused) {
+                        n = 0;
+                    }
+                    if (n <= 0) {
+                        String t;
+                        while ((t = readLine(uin)) != null && t.length() > 0) {
+                            cout.write((t + "\r\n").getBytes("UTF-8"));
+                        }
+                        cout.write("\r\n".getBytes("UTF-8"));
+                        cout.flush();
+                        break;
+                    }
+                    byte[] chunk = readN(uin, n);
+                    cout.write(chunk);
+                    cout.write("\r\n".getBytes("UTF-8"));
+                    readLine(uin);
+                    if (cap.size() < 262144) {
+                        cap.write(chunk);
+                    }
                 }
-                localProxy = this;
-                outputStream.flush();
-                if (z) {
+                try {
+                    if (host != null && host.contains("lptiyu")) {
+                        resp(host, reqLine, decodeMaybeGzip(cap.toByteArray(), gz));
+                    }
+                } catch (Throwable unused) {
                 }
+            } else if (rlen > 0) {
+                byte[] rb = readN(uin, rlen);
+                cout.write(rb);
+                try {
+                    if (host != null && host.contains("lptiyu")) {
+                        resp(host, reqLine, decodeMaybeGzip(rb, gz));
+                    }
+                } catch (Throwable unused) {
+                }
+            } else if (untilClose) {
+                relay(uin, cout);
+            }
+            cout.flush();
+            if (untilClose) {
+                return;
             }
         }
     }

@@ -141,24 +141,20 @@ public final class Announce {
             return;
         }
         int min = (noticeWait = Cloud.noticeWait(activity)) > 0 ? Math.min(noticeWait, 600) : 5;
-        int bg = AppPrefs.bg(activity);
-        int fg = AppPrefs.fg(activity);
-        int accent = AppPrefs.accent(activity);
-        int card = (AppPrefs.card(bg) & 16777215) | (-16777216);
+        int fg = Mbe.INK;
+        int accent = Mbe.TEAL_DARK;
         float f = activity.getResources().getDisplayMetrics().density;
         LinearLayout linearLayout = new LinearLayout(activity);
         linearLayout.setOrientation(1);
-        GradientDrawable gradientDrawable = new GradientDrawable();
-        gradientDrawable.setColor(card);
         float f2 = f * 14.0f;
-        gradientDrawable.setCornerRadius(f2);
-        linearLayout.setBackground(gradientDrawable);
+        linearLayout.setBackground(Mbe.box(activity, Mbe.WHITE, 22f));
         int i = (int) (16.0f * f);
         linearLayout.setPadding(i, (int) f2, i, (int) (f * 12.0f));
         TextView textView = new TextView(activity);
-        textView.setText("📢  公告");
+        textView.setText("公告");
         textView.setTextSize(18.0f);
-        textView.setTextColor(accent);
+        textView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        textView.setTextColor(fg);
         textView.setGravity(8388611);
         linearLayout.addView(textView);
         TextView textView2 = new TextView(activity);
@@ -168,7 +164,7 @@ public final class Announce {
             textView2.setText(min + " 秒后可关闭");
         }
         textView2.setTextSize(12.0f);
-        textView2.setTextColor(AppPrefs.alpha(fg, 0.75f));
+        textView2.setTextColor(Mbe.INK2);
         float f3 = 4.0f * f;
         int i2 = (int) f3;
         textView2.setPadding(0, i2, 0, (int) (10.0f * f));
@@ -198,18 +194,22 @@ public final class Announce {
         linearLayout.addView(scrollView, new LinearLayout.LayoutParams(-1, noticeRed.length() + pendingRemote.length() > 240 ? (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.52d) : -2));
         final TextView textView5 = new TextView(activity);
         textView5.setTextSize(12.0f);
-        textView5.setTextColor(Color.parseColor("#B26A00"));
+        textView5.setTextColor(Mbe.ORANGE_DARK);
         textView5.setPadding(0, (int) (6.0f * f), 0, (int) (f * 8.0f));
         linearLayout.addView(textView5);
         final Button button = new Button(activity);
         button.setAllCaps(false);
         button.setTextSize(14.0f);
-        button.setTextColor(fg);
-        button.setBackgroundColor(AppPrefs.alpha(fg, 0.14f));
+        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        button.setTextColor(Mbe.INK);
+        button.setBackground(Mbe.buttonBg(activity, Mbe.TEAL_SOFT, 14f));
+        Sketch.font(button);
+        Sketch.press(button);
         button.setEnabled(false);
         button.setAlpha(0.55f);
         button.setText(min + " 秒后可关");
         linearLayout.addView(button, new LinearLayout.LayoutParams(-1, (int) (f * 44.0f)));
+        Sketch.applyFonts(linearLayout);
         final AlertDialog create = new AlertDialog.Builder(activity).setView(linearLayout).setCancelable(false).create();
         if (create.getWindow() != null) {
             create.getWindow().setBackgroundDrawable(new ColorDrawable(0));
@@ -219,7 +219,7 @@ public final class Announce {
             @Override // android.os.CountDownTimer
             public void onFinish() {
                 textView5.setText("✔ 已可关闭。这条公告只弹这一次，关掉不会再出现。");
-                textView5.setTextColor(Color.parseColor("#1B7A4B"));
+                textView5.setTextColor(Mbe.TEAL_DARK);
                 button.setEnabled(true);
                 button.setAlpha(1.0f);
                 button.setText("关闭");

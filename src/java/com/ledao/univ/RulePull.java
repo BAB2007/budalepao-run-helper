@@ -35,6 +35,53 @@ public final class RulePull implements Ledao.Log {
         }
     }
 
+    /**
+     * ★ v5.0.28（1.5）：切换跑区 —— 与官方 ChangeRunZoneActivity 完全同序：
+     *   1) Run/setRunZone { run_zone_id }（由服务端把该区设为 default 并返回更新后的列表）
+     *   2) 立刻再拉一次 beforeRunV260，拿新 run_zone_id / run_zone_latlng / point_list
+     *      （官方返回 beforeRun 界面后当前区跟随 setRunZone 的默认区；我们直接重拉，后续
+     *       起跑时 setRunZone 也会用选中的 zoneId）
+     */
+    public static Out switchZone(Context ctx, String ident, String zoneId) {
+        Out out = new Out();
+        if (ctx == null || zoneId == null || zoneId.trim().length() == 0) {
+            out.msg = "没有上下文或跑区 id 为空";
+            return out;
+        }
+        String zid = zoneId.trim();
+        try {
+            Ledao ledao = new Ledao(new RulePull());
+            ledao.parseIdentity(ident == null ? "" : ident);
+            TreeMap<String, String> q = new TreeMap<>();
+            q.put("run_zone_id", zid);
+            Log.i(TAG, "[跑区] 请求 Run/setRunZone 选择 " + zid + " …");
+            JSONObject resp = ledao.callReadOnly("Run/setRunZone", q, 0, false);
+            out.status = resp == null ? -1 : resp.optInt("status");
+            String info = resp == null ? "" : resp.optString("info", "");
+            if (out.status != 1) {
+                out.msg = "切换跑区失败（status=" + out.status + (info.length() > 0 ? "，" + info : "") + "）";
+                Log.i(TAG, "[跑区] " + out.msg);
+                return out;
+            }
+            JSONArray list = resp.optJSONArray("data");
+            Log.i(TAG, "[跑区] setRunZone 成功" + (list != null ? "（返回 " + list.length() + " 条跑区）" : "")
+                    + " → 重新拉 beforeRunV260 刷新点表/多边形");
+            Out fresh = pull(ctx, ident);
+            if (fresh.rule != null) {
+                fresh.msg = "已切换跑区 " + zid + "：" + fresh.msg;
+                Log.i(TAG, "[跑区] " + fresh.msg);
+                return fresh;
+            }
+            out.msg = "setRunZone 成功，但重拉规则失败：" + fresh.msg;
+            Log.i(TAG, "[跑区] " + out.msg);
+            return out;
+        } catch (Throwable th) {
+            out.msg = "切换跑区异常：" + Err.one(th);
+            Log.i(TAG, "[跑区] " + out.msg);
+            return out;
+        }
+    }
+
     public static Out pull(Context ctx, String ident) {
         Out out = new Out();
         if (ctx == null) {
@@ -68,7 +115,7 @@ public final class RulePull implements Ledao.Log {
             if (sr.ptList.isEmpty()) {
                 int got = fillPointsFromZoneApi(ledao, ctx, sr);
                 if (got <= 0) {
-                    Log.i(TAG, "   [点表] 这次一个坐标都没拿到 —— 规划页只能按跑区撒候选");
+                    Log.i(TAG, "   [点表] 这次一个坐标都没拿到 —— 不再撒候选点，界面会拦下起跑并提示补拉/换跑区");
                 }
             }
             /* ★ v5.0.21：多跑区学校的点表可能混着几条跑区的点 —— 这里**一个都不动**
@@ -103,7 +150,7 @@ public final class RulePull implements Ledao.Log {
             String s = String.valueOf(th);
             out.msg = "拉取失败：" + Err.one(th);
             if (s.contains("SSLHandshake") || s.contains("Trust anchor") || s.contains("SSL")) {
-                out.msg = out.msg + "（本机没走抓包代理 —— 回主界面把证书/代理弄好，或用「📲 提取令牌」顺带拉一次）";
+                out.msg = out.msg + "（本机没走抓包代理 —— 回主界面把代理弄好，或用「📲 提取令牌」顺带拉一次）";
             }
         }
         return out;
@@ -123,16 +170,55 @@ public final class RulePull implements Ledao.Log {
                 JSONArray zl = az.optJSONObject("data") != null
                         ? az.optJSONObject("data").optJSONArray("zone_list") : null;
                 String want = SchoolRule.schoolIdOfIdent(ctx);
+                /* ★ v5.0.27：不再「命中第一条就 break」—— 按 school_id 过滤后优先
+                   is_default=1，其次名字与本场 run_zone_name 一致，最后才取第一条。 */
+                JSONObject firstMatch = null;
+                JSONObject hit = null;
                 if (zl != null) {
                     for (int i = 0; i < zl.length(); i++) {
-                        JSONObject z = zl.getJSONObject(i);
-                        if (z.optString("school_id").equals(want)) {
-                            zid = z.optString("id");
-                            sr.zoneName = z.optString("name");
-                            sr.zoneId = zid;
-                            break;
+                        JSONObject z = zl.optJSONObject(i);
+                        if (z == null) {
+                            continue;
+                        }
+                        String zs = z.optString("school_id", "").trim();
+                        if (want.length() > 0 && !zs.equals(want)) {
+                            continue;
+                        }
+                        if (firstMatch == null) {
+                            firstMatch = z;
+                        }
+                        String df = z.optString("is_default", "0").trim();
+                        boolean isDef = "1".equals(df) || "true".equalsIgnoreCase(df);
+                        String zn = z.optString("name", "").trim();
+                        if (hit == null && isDef) {
+                            hit = z;
+                        } else if (hit == null && sr.zoneName != null && sr.zoneName.length() > 0
+                                && sr.zoneName.equals(zn)) {
+                            hit = z;
+                        }
+                        /* 同时把本校全部跑区记进规则里（多校区展示/切换的数据源） */
+                        String id = z.optString("id", "").trim();
+                        if (id.length() > 0) {
+                            boolean dup = false;
+                            for (int k = 0; k < sr.zoneIds.size(); k++) {
+                                if (id.equals(sr.zoneIds.get(k))) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup) {
+                                sr.zoneIds.add(id);
+                                sr.zoneNames.add(zn);
+                                sr.zoneDefault.add(Boolean.valueOf(isDef));
+                            }
                         }
                     }
+                }
+                JSONObject pick = hit != null ? hit : firstMatch;
+                if (pick != null) {
+                    zid = pick.optString("id", "").trim();
+                    sr.zoneName = pick.optString("name", "").trim();
+                    sr.zoneId = zid;
                 }
             }
             if (zid.length() == 0) {

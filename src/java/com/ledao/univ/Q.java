@@ -4,7 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,23 +18,24 @@ import java.io.File;
 
 /* loaded from: classes.dex */
 public final class Q {
-    public static final int BG = -2063;
-    public static final int CORAL = -30117;
-    public static final int DANGER = -1086356;
-    public static final int GRAPE = -5335056;
-    public static final int GRAY = -1187368;
-    public static final int INK = -11912397;
-    public static final int INK2 = -6255231;
-    public static final int LEMON = -14003;
-    public static final int MINT = -11023974;
-    public static final int PANEL = -1;
-    public static final int PANEL2 = -3610;
-    public static final int PINK = -25164;
+    /* ★ v5.0.47：改良 MBE 粗描边卡通风配色（浅米奶白底 + 青绿主色 + 暖橙辅助） */
+    public static final int BG = Mbe.BG;
+    public static final int CORAL = Mbe.ORANGE;
+    public static final int DANGER = Mbe.RED;
+    public static final int GRAPE = Mbe.LILAC;
+    public static final int GRAY = Mbe.GRAY;
+    public static final int INK = Mbe.INK;
+    public static final int INK2 = Mbe.INK2;
+    public static final int LEMON = Mbe.YELLOW;
+    public static final int MINT = Mbe.TEAL;
+    public static final int PANEL = Mbe.WHITE;
+    public static final int PANEL2 = Mbe.PAPER;
+    public static final int PINK = Mbe.PINK;
     public static final int R_CARD = 20;
     public static final int R_PILL = 24;
     public static final int R_TAG = 10;
-    public static final int SKY = -10244368;
-    public static final int STROKE = -793641;
+    public static final int SKY = Mbe.TEAL_SOFT;
+    public static final int STROKE = Mbe.INK;
 
     private Q() {
     }
@@ -51,6 +53,8 @@ public final class Q {
         Bitmap faceThumb = UiKit.faceThumb(file, dp);
         if (faceThumb != null) {
             imageView.setImageBitmap(faceThumb);
+            imageView.setBackground(Mbe.box(activity, Mbe.PAPER, 16f));
+            imageView.setPadding(dp(activity, 3), dp(activity, 3), dp(activity, 3), dp(activity, 3));
             return imageView;
         }
         imageView.setBackground(roundRect(activity, PANEL2, STROKE, 16));
@@ -68,24 +72,30 @@ public final class Q {
         button.setTextSize(f);
         button.setAllCaps(false);
         button.setGravity(17);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setTag(Integer.valueOf(i));
         button.setBackground(pillBg(activity, i));
-        button.setTextColor(on(i));
-        button.setPadding(dp(activity, 14), dp(activity, 7), dp(activity, 14), dp(activity, 8));
-        button.setMinHeight(dp(activity, 38));
-        button.setMinimumHeight(dp(activity, 38));
-        button.setStateListAnimator(null);
+        button.setTextColor(cleanFg(i));
+        button.setPadding(dp(activity, 12), dp(activity, 7), dp(activity, 12), dp(activity, 8));
+        button.setMinHeight(dp(activity, 40));
+        button.setMinimumHeight(dp(activity, 40));
+        try {
+            button.setStateListAnimator(null);
+        } catch (Throwable unused) {
+        }
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-2, -2);
         layoutParams.rightMargin = dp(activity, 7);
         layoutParams.bottomMargin = dp(activity, 3);
         button.setLayoutParams(layoutParams);
+        Sketch.font(button);
+        Sketch.press(button);
         return button;
     }
 
     public static LinearLayout card(Activity activity) {
         LinearLayout col = UiKit.col(activity);
-        col.setBackground(roundRect(activity, -1, STROKE, 20));
-        col.setPadding(dp(activity, 13), dp(activity, 11), dp(activity, 13), dp(activity, 12));
+        col.setBackground(Mbe.box(activity, Mbe.WHITE, 20f));
+        col.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 13));
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
         layoutParams.bottomMargin = dp(activity, 10);
         col.setLayoutParams(layoutParams);
@@ -98,7 +108,7 @@ public final class Q {
         layoutParams.topMargin = dp(activity, 7);
         layoutParams.bottomMargin = dp(activity, 7);
         view.setLayoutParams(layoutParams);
-        view.setBackgroundColor(STROKE);
+        view.setBackgroundColor(Sketch.alpha(Sketch.INK, 0.16f));
         return view;
     }
 
@@ -127,9 +137,10 @@ public final class Q {
         }
         TextView label2 = UiKit.label(activity, str2, 12.0f);
         label2.setTextColor(i);
+        label2.setTypeface(Typeface.DEFAULT_BOLD);
         row.addView(label);
         row.addView(label2, UiKit.weight());
-        row.setPadding(0, dp(activity, 2), 0, dp(activity, 2));
+        row.setPadding(0, dp(activity, 3), 0, dp(activity, 3));
         return row;
     }
 
@@ -144,19 +155,37 @@ public final class Q {
         return -1;
     }
 
-    public static GradientDrawable pillBg(Activity activity, int i) {
-        return roundRect(activity, i, 0, 24);
+    /**
+     * ★ v5.0.47：MBE 语义色 —— 青绿主操作 / 暖橙辅助 / 浅青与奶白次操作 / 红危险。
+     * 不管调用方传的是哪颗旧色，都统一收口成这套平涂色块。
+     */
+    public static int cleanFill(int i) {
+        if (i == MINT) return Mbe.TEAL;
+        if (i == CORAL) return Mbe.ORANGE;
+        if (i == DANGER) return Mbe.RED;
+        if (i == LEMON) return Mbe.YELLOW;
+        if (i == GRAPE) return Mbe.LILAC;
+        if (i == PINK) return Mbe.PINK;
+        if (i == GRAY) return Mbe.GRAY;
+        if (i == SKY) return Mbe.TEAL_SOFT;
+        return Mbe.WHITE;
     }
 
-    public static GradientDrawable roundRect(Activity activity, int i, int i2, int i3) {
-        GradientDrawable gradientDrawable = new GradientDrawable();
-        gradientDrawable.setShape(0);
-        gradientDrawable.setColor(i);
-        gradientDrawable.setCornerRadius(dp(activity, i3));
-        if (i2 != 0) {
-            gradientDrawable.setStroke(dp(activity, 2), i2);
-        }
-        return gradientDrawable;
+    public static int cleanStroke(int i) {
+        return INK;
+    }
+
+    public static int cleanFg(int i) {
+        return Mbe.textColorOn(cleanFill(i));
+    }
+
+    public static Drawable pillBg(Activity activity, int i) {
+        return Mbe.buttonBg(activity, cleanFill(i), 15f);
+    }
+
+    /** MBE 圆角框：有描边就描粗黑线，没描边就是平涂色块 */
+    public static Drawable roundRect(Activity activity, int i, int i2, int i3) {
+        return Sketch.flat(activity, i, i2 == 0 ? 0 : INK, i3 < 12 ? 12f : i3);
     }
 
     public static LinearLayout row(Activity activity, View... viewArr) {
@@ -169,8 +198,8 @@ public final class Q {
 
     public static LinearLayout soft(Activity activity) {
         LinearLayout col = UiKit.col(activity);
-        col.setBackground(roundRect(activity, PANEL2, 0, 14));
-        col.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 9));
+        col.setBackground(Sketch.flat(activity, Mbe.CREAM, INK, 16f));
+        col.setPadding(dp(activity, 11), dp(activity, 9), dp(activity, 11), dp(activity, 10));
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
         layoutParams.bottomMargin = dp(activity, 7);
         col.setLayoutParams(layoutParams);
@@ -183,6 +212,7 @@ public final class Q {
         col.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
         TextView label = UiKit.label(activity, str, 19.0f);
         label.setTextColor(i);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setGravity(17);
         TextView label2 = UiKit.label(activity, str2, 10.5f);
         label2.setTextColor(INK2);
@@ -201,10 +231,11 @@ public final class Q {
             if (window == null) {
                 return;
             }
-            window.setBackgroundDrawable(roundRect(activity, -1, STROKE, 20));
+            window.setBackgroundDrawable(Sketch.card(activity, Mbe.WHITE, Mbe.INK, 22f));
             View decorView = window.getDecorView();
-            int dp = dp(activity, 8);
+            int dp = dp(activity, 10);
             decorView.setPadding(dp, dp, dp, dp);
+            Sketch.applyFonts(decorView);
         } catch (Throwable unused) {
         }
     }
@@ -217,9 +248,34 @@ public final class Q {
     }
 
     public static TextView tag(Activity activity, String str, int i) {
+        int fill;
+        int fg;
+        if (i == MINT) {
+            fill = Mbe.TEAL_SOFT;
+            fg = Mbe.TEAL_DARK;
+        } else if (i == DANGER) {
+            fill = Mbe.RED_SOFT;
+            fg = Mbe.RED_DARK;
+        } else if (i == CORAL) {
+            fill = Mbe.ORANGE_SOFT;
+            fg = Mbe.ORANGE_DARK;
+        } else if (i == LEMON) {
+            fill = Mbe.YELLOW_SOFT;
+            fg = Mbe.INK;
+        } else if (i == SKY) {
+            fill = Mbe.TEAL_SOFT;
+            fg = Mbe.TEAL_DARK;
+        } else if (i == GRAY) {
+            fill = Mbe.GRAY;
+            fg = Mbe.INK;
+        } else {
+            fill = Mbe.PINK_SOFT;
+            fg = Mbe.INK;
+        }
         TextView label = UiKit.label(activity, str, 10.5f);
-        label.setTextColor(on(i));
-        label.setBackground(roundRect(activity, i, 0, 10));
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextColor(fg);
+        label.setBackground(Sketch.flat(activity, fill, Sketch.INK, 999f));
         label.setPadding(dp(activity, 8), dp(activity, 3), dp(activity, 8), dp(activity, 4));
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-2, -2);
         layoutParams.rightMargin = dp(activity, 6);
@@ -236,6 +292,7 @@ public final class Q {
 
     public static TextView title(Activity activity, String str) {
         TextView label = UiKit.label(activity, str, 14.5f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setTextColor(INK);
         label.setPadding(0, 0, 0, dp(activity, 7));
         return label;

@@ -129,8 +129,10 @@ public class Ledao {
     public static final String[] LPI0_KEYS = {"L3xP7kQ2fD9sH5jR", "Z5tF8gS3dA7hJ2pQ", "Q2mK7jP3nL5iO9uY", "D9fG3hJ7kL2pM5rN", "P7bN2vF9cD4mK6jA", "H5jG8fD3sA6dF9gH", "X8rV3tB6yG9hN4kP", "M3dS5fG8hJ2kL7pR", "F6dG2hJ5kL8pM3rN", "V5bC3nM8vX4cZ6dF", "B8vN5cM2xZ9dF3gJ", "N3mK6lJ8pO5iU2yT", "T6rE2yU5iO8pJ3lK", "W9qE3sA6dF5gH7jK", "S4dF8aQ3wE6rT5yU"};
     public static final String[] LPI0_IVS = {"N8wB4mG6vK2rT9cE", "Y6rU3eW9qX4sC8vB", "W4sE8qR2tT5yU3iO", "B6vC8nX3mZ5dF7gH", "S3hG5jJ8dL7fT2wQ", "K7lJ2pO5iU8yT3rE", "E2sW5qA3dZ7fC8jM", "C4tY9rU6eW3qX5sZ", "Z7xC5vB3nA9sD2fH", "J9kL2jH5gD3fS7dA", "H4kL7jP2mQ5rT8sW", "G5hF7dS9fA3gH4jK", "J7kH3gF5dS8aQ2wE", "R5tY2eU7iO8pJ3lK", "I2uO5pJ8lK3jH7gF"};
     private static final Pattern UMID_SHAPE = Pattern.compile("[0-9a-f]{32}od");
-    public static final String[] STOP_REAL_KEYS = {"distance", "end_time", "error_code", "file_img", "game_id", "gee_token", "ip", "is_running_area_valid", "is_timeout_zfb", "log_data", "lpi1", "mac", "mobileDeviceId", "mobileModel", "mobileOsVersion", "newMobileDeviceId", "nonce", "ostype", "pass_effective_num", "pass_total", "record_file", "record_img", "record_str", "run_check_res", "run_face_verify_id", "school_id", "start_time", "step_info", "step_num", "student_num", "term_id", "timestamp", "token", "uid", "used_time", "version", "version_name"};
-    private static final String[] ID_KEYS = {"uid", "user_id", "token", "access_token", "refresh_token", "school_id", "student_num", "card_id", "duid", "psid", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name"};
+    /** ★ v5.0.28：4.3.3 stopRunV278 白名单（基线 37 + oaid/sim_sign/sim_code/start_time_face；动态 lpX 另放行） */
+    public static final String[] STOP_REAL_KEYS = {"distance", "end_time", "error_code", "file_img", "game_id", "gee_token", "ip", "is_running_area_valid", "is_timeout_zfb", "log_data", "mac", "mobileDeviceId", "mobileModel", "mobileOsVersion", "newMobileDeviceId", "nonce", "ostype", "pass_effective_num", "pass_total", "record_file", "record_img", "record_str", "run_check_res", "run_face_verify_id", "school_id", "start_time", "step_info", "step_num", "student_num", "term_id", "timestamp", "token", "uid", "used_time", "version", "version_name", "oaid", "sim_sign", "sim_code", "start_time_face"};
+    /** ★ v5.0.28：追加 oaid/newMobileDeviceId/umid/sim_sign/sim_code（老 18 键顺序不变） */
+    private static final String[] ID_KEYS = {"uid", "user_id", "token", "access_token", "refresh_token", "refresh_expire", "role", "school_id", "student_num", "card_id", "duid", "psid", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name", "oaid", "newMobileDeviceId", "umid", "sim_sign", "sim_code"};
     public volatile String umid = DEFAULT_UMID;
     public volatile int lpi0Count = 0;
     public volatile String lastLpi0Key = "-";
@@ -497,7 +499,7 @@ public class Ledao {
             sb.append(f32s(dArr2[1]));
             sb.append(",\"a\":");
             sb.append(f32s(dArr2[0]));
-            if (i2 == list.size() - 1) {
+            if (i2 == list.size() - 1 || (dArr2.length > 5 && dArr2[5] != 0.0d)) {
                 sb.append(",\"p\":1");
             }
             sb.append(",\"s\":");
@@ -543,8 +545,9 @@ public class Ledao {
     private JSONObject call(String str, Map<String, String> map, int i, boolean z, boolean z2, Set<String> set) {
         String sb;
         try {
-            TreeMap<String, String> params = params(map, i == 1 || i == 2, z, set);
-            if (i == 0 || i == 1) {
+            int ch = com.ledao.tester.Ledao.channelFor(str, i);
+            TreeMap<String, String> params = params(str, map, ch == 1 || ch == 2, z, set);
+            if (ch == 0 || ch == 1) {
                 StringBuilder sb2 = new StringBuilder();
                 for (Map.Entry<String, String> entry : params.entrySet()) {
                     if (sb2.length() > 0) {
@@ -556,8 +559,8 @@ public class Ledao {
                 }
                 sb = sb2.toString();
             } else {
-                String str2 = i == 2 ? REQ_KEY : "Wet2C8d34f62ndi3";
-                String str3 = i == 2 ? REQ_IV : "K6iv85jBD8jgf32D";
+                String str2 = ch == 2 ? REQ_KEY : "Wet2C8d34f62ndi3";
+                String str3 = ch == 2 ? REQ_IV : "K6iv85jBD8jgf32D";
                 JSONObject jSONObject = new JSONObject();
                 for (Map.Entry<String, String> entry2 : params.entrySet()) {
                     jSONObject.put(entry2.getKey(), entry2.getValue());
@@ -565,7 +568,7 @@ public class Ledao {
                 sb = "key=" + URLEncoder.encode(b64(aes(1, jSONObject.toString().getBytes("UTF-8"), str2, str3)), "UTF-8");
             }
             JSONObject jSONObject2 = new JSONObject(post(str, sb, 25));
-            if (i == 3 && jSONObject2.optInt("is_encrypt") == 1 && (jSONObject2.opt("data") instanceof String)) {
+            if (ch == 3 && jSONObject2.optInt("is_encrypt") == 1 && (jSONObject2.opt("data") instanceof String)) {
                 try {
                     jSONObject2.put("data", new JSONObject(new String(aes(2, unb64(jSONObject2.getString("data")), "Wet2C8d34f62ndi3", "K6iv85jBD8jgf32D"), "UTF-8")));
                 } catch (Exception unused) {
@@ -578,18 +581,26 @@ public class Ledao {
                 this.sessionDead = true;
                 this.sessionDeadStatus = optInt;
             }
-            if (z2 && ((optInt == 101 || optInt == 102) && !this.refreshTried && this.ident.containsKey("refresh_token"))) {
+            /* ★ v5.0.37（旧方案）：撞 101/102 时用 refresh_token 自动续期一次（只试这一次），
+               续期成功后用新令牌重放原请求；续期结果由 refreshToken() 落盘并触发自动锁死。 */
+            if (z2 && (optInt == 101 || optInt == 102) && !this.refreshTried && this.ident.containsKey("refresh_token")) {
                 this.refreshTried = true;
                 this.log.log("      [令牌失效 " + optInt + "] 尝试用 refresh_token 自动续期（只试这一次）…");
-                JSONObject refreshToken = refreshToken();
-                if (refreshToken != null && refreshToken.optInt("status") == 1) {
+                JSONObject refreshToken = this.refreshToken();
+                if (refreshToken == null || refreshToken.optInt("status") != 1) {
+                    this.log.log("      [续期失败] " + trim(refreshToken != null ? refreshToken.toString() : "null", 140));
+                } else {
                     this.log.log("      [续期成功] 新 token=" + shortTok(this.ident.get("token")));
                     this.sessionDead = false;
                     this.sessionDeadStatus = 0;
                     return call(str, map, i, z, false, set);
                 }
-                Log log = this.log;
-                log.log("      [续期失败] " + trim(refreshToken == null ? "null" : refreshToken.toString(), 140));
+            }
+            /* ★ v5.0.46：登录态（首页那个绿/红点）—— 101/102 判失效；status=1 判保活。 */
+            if (optInt == 101 || optInt == 102) {
+                TokenLease.markDead(optInt, str);
+            } else if (optInt == 1) {
+                TokenLease.markAlive(str);
             }
             return jSONObject2;
         } catch (Exception e) {
@@ -599,6 +610,44 @@ public class Ledao {
             } catch (Exception unused2) {
             }
             return jSONObject3;
+        }
+    }
+
+    /** Login/RefreshToken（旧方案续期核心）：成功把新一对落盘 + 触发自动锁死；整体走 RENEW_LOCK 串行 */
+    public JSONObject refreshToken() {
+        synchronized (TokenLease.RENEW_LOCK) {
+            try {
+                String at = this.ident.get("token");
+                String rt = this.ident.get("refresh_token");
+                if (at != null && rt != null) {
+                    TreeMap<String, String> ex = new TreeMap<>();
+                    ex.put("access_token", at);
+                    ex.put("token", at);
+                    ex.put("refresh_token", rt);
+                    JSONObject r = call("Login/RefreshToken", ex, 2, true, false);
+                    if (r.optInt("status") == 1) {
+                        JSONObject d = r.optJSONObject("data");
+                        if (d != null) {
+                            String nt = d.optString("access_token", at);
+                            this.ident.put("token", nt);
+                            this.ident.put("access_token", nt);
+                            String nrt = d.optString("refresh_token", "");
+                            if (nrt.length() > 0) this.ident.put("refresh_token", nrt);
+                            String uid = d.optString("uid", "");
+                            if (uid.length() > 0) this.ident.put("uid", uid);
+                            String re = d.optString("refresh_expire", "");
+                            if (re.length() > 0) {
+                                this.ident.put("refresh_expire", re);
+                                TokenLease.noteRefreshExpire(re);
+                            }
+                        }
+                    }
+                    TokenLease.afterRenew(this.ident, r.optInt("status") == 1);
+                    return r;
+                }
+            } catch (Throwable unused) {
+            }
+            return null;
         }
     }
 
@@ -1341,10 +1390,18 @@ public class Ledao {
     }
 
     private TreeMap<String, String> params(Map<String, String> map, boolean z, boolean z2) throws Exception {
-        return params(map, z, z2, null);
+        return params("Run2/beforeRunV260", map, z, z2, null);
     }
 
     private TreeMap<String, String> params(Map<String, String> map, boolean z, boolean z2, Set<String> set) throws Exception {
+        return params("Run2/beforeRunV260", map, z, z2, set);
+    }
+
+    /**
+     * ★ v5.0.28（3.2）：按接口路径注入动态 lpX（lp + 机型第2字符小写 + timestamp 第4位）。
+     * 值 = ts%15 选表 + Base64.DEFAULT；白名单同时放行任何 lp[a-z]\d 字段。
+     */
+    private TreeMap<String, String> params(String path, Map<String, String> map, boolean z, boolean z2, Set<String> set) throws Exception {
         TreeMap<String, String> treeMap = new TreeMap<>((SortedMap<String, ? extends String>) this.ident);
         String valueOf = String.valueOf(System.currentTimeMillis() / 1000);
         treeMap.put("timestamp", valueOf);
@@ -1355,11 +1412,20 @@ public class Ledao {
             }
         }
         treeMap.remove("sign");
-        if (z2) {
-            treeMap.put("lpi1", makeLpi1(valueOf));
+        boolean lpiPath = path == null || path.length() == 0
+                || com.ledao.tester.Ledao.inPathList(path, com.ledao.tester.Ledao.LPI_PATHS);
+        if (z2 && lpiPath) {
+            String field = com.ledao.tester.Ledao.lpFieldName(treeMap.get("mobileModel"), valueOf);
+            treeMap.put(field, makeLpi1(valueOf));
         }
         if (set != null) {
-            treeMap.keySet().retainAll(set);
+            Set<String> k = new HashSet<>(set);
+            for (String key : treeMap.keySet()) {
+                if (key != null && key.matches("lp[a-z]\\d")) {
+                    k.add(key);
+                }
+            }
+            treeMap.keySet().retainAll(k);
         }
         treeMap.put("sign", z ? signV2(treeMap) : sign(treeMap));
         return treeMap;
@@ -1403,6 +1469,24 @@ public class Ledao {
     }
 
     private String post(String str, String str2, int i) throws Exception {
+        /* ★ v5.0.45：OkHttp 连接池会把 keep-alive 连接留 5 分钟，而服务端(WAF)空闲约 60s 就断；
+           60s 后复用这条已死的连接发 POST → java.io.IOException: unexpected end of stream。
+           换一条新连接重试 1 次（第一次通常没被服务端处理；若已被处理，重试会拿到 102/101 交给上层）。 */
+        try {
+            return postOnce(str, str2, i);
+        } catch (java.io.IOException first) {
+            if (this.log != null) {
+                this.log.log("      [HTTP] ↻ " + str + " 连接被对端断开（" + first + "）—— 换新连接重试 1 次");
+            }
+            try {
+                Thread.sleep(200L);
+            } catch (Throwable unused) {
+            }
+            return postOnce(str, str2, i);
+        }
+    }
+
+    private String postOnce(String str, String str2, int i) throws Exception {
         HttpURLConnection httpURLConnection = null;
         HttpURLConnection httpURLConnection2 = null;
         long t0 = System.currentTimeMillis();
@@ -1896,16 +1980,18 @@ public class Ledao {
             String[] strArr2 = LPI0_IVS;
             boolean z = true;
             cipher.init(1, secretKeySpec, new IvParameterSpec(strArr2[12].getBytes("UTF-8")));
-            String encodeToString = Base64.encodeToString(cipher.doFinal(str3.getBytes("UTF-8")), 2);
+            /* ★ v5.0.28（3.2）：4.3.3 口径 —— Base64.DEFAULT（76 列折行 + 尾换行），key = ts%15（1791293757%15=12） */
+            String encodeToString = Base64.encodeToString(cipher.doFinal(str3.getBytes("UTF-8")), 0);
             boolean equals = "ab82863e63d59e250a3d836c44277484oda2031c9aa0eb026124d92ef2f5a9abfa".equals(str3);
-            boolean equals2 = "AFGJ4CxRZIbIsHJxPBxywRqVlRDGYMMAkfWlwsy0Z0JUYF7ofT56zs/osjd4mOyyuNpOpfZ9nT9eKKEAcTg1BcA0PYnFibYcl2xKbQDvqdw=".equals(encodeToString);
-            if (encodeToString.indexOf(10) >= 0) {
+            boolean equals2 = ("AFGJ4CxRZIbIsHJxPBxywRqVlRDGYMMAkfWlwsy0Z0JUYF7ofT56zs/osjd4mOyyuNpOpfZ9nT9e\n"
+                    + "KKEAcTg1BcA0PYnFibYcl2xKbQDvqdw=\n").equals(encodeToString);
+            if (encodeToString.indexOf(10) < 0) {
                 z = false;
             }
             String verifyLpi0 = verifyLpi0(encodeToString, strArr[12], strArr2[12]);
             boolean equals3 = str3.equals(verifyLpi0);
             if (equals && equals2 && equals3 && z) {
-                return "lpi1 自检通过 ✅ 与真机令牌逐字节一致（108 字符、不折行）";
+                return "lpi1 自检通过 ✅ 4.3.3 口径（ts%15 + Base64.DEFAULT 折行）与真机向量一致";
             }
             String str4 = "正确";
             if (equals) {
@@ -1922,7 +2008,7 @@ public class Ledao {
             if (!equals3) {
                 str4 = "错误(" + verifyLpi0 + ")";
             }
-            return "lpi1 自检失败 ❌ 明文" + str + " 令牌" + str2 + " 不折行" + str5 + " 回解" + str4;
+            return "lpi1 自检失败 ❌ 明文" + str + " 令牌" + str2 + " 折行" + str5 + " 回解" + str4;
         } catch (Throwable th) {
             return "lpi1 自检异常 ❌ " + String.valueOf(th);
         }
@@ -2105,10 +2191,14 @@ public class Ledao {
         StringBuilder sb = new StringBuilder();
         for (byte b : str.getBytes(StandardCharsets.UTF_8)) {
             int i = b & 255;
+            /* ★ v5.0.46 根因修复：反编译时丢了 else —— 原本「允许字符」会先 append 一次、再 %XX 追加一次，
+               明文表单（User/User、Run2/allRecordList、Run/getTotalRank、GetAllZone…）全被编坏 → 服务端回「参数错误」。
+               与引擎 com.ledao.tester.Ledao.urlEnc 对齐：只有不保留字符才 %XX。 */
             if (i < 128) {
                 char c = (char) i;
                 if (UNRESERVED.indexOf(c) >= 0) {
                     sb.append(c);
+                    continue;
                 }
             }
             sb.append('%');
@@ -2381,10 +2471,13 @@ public class Ledao {
 
     public String makeLpi1(String str) throws Exception {
         String str2;
-        Random random = this.rnd;
-        String[] strArr = LPI0_KEYS;
-        int nextInt = random.nextInt(strArr.length);
-        String str3 = strArr[nextInt];
+        int nextInt;
+        try {
+            nextInt = (int) (Math.abs(Long.parseLong(str.trim())) % LPI0_KEYS.length);
+        } catch (Throwable unusedIdx) {
+            nextInt = Math.abs(str == null ? 0 : str.hashCode()) % LPI0_KEYS.length;
+        }
+        String str3 = LPI0_KEYS[nextInt];
         String str4 = this.umid + hex(md5(str.getBytes("UTF-8")));
         Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
         SecretKeySpec secretKeySpec = new SecretKeySpec(str3.getBytes("UTF-8"), "AES");
@@ -2393,7 +2486,8 @@ public class Ledao {
         byte[] doFinal = cipher.doFinal(str4.getBytes("UTF-8"));
         this.lpi1Count++;
         this.lastLpi1Key = str3;
-        String encodeToString = Base64.encodeToString(doFinal, 2);
+        /* ★ v5.0.28（3.2）：4.3.3 口径 —— ts%15 选表 + Base64.DEFAULT */
+        String encodeToString = Base64.encodeToString(doFinal, 0);
         if (this.lpi1Count == 1 && this.log != null) {
             try {
                 String verifyLpi0 = verifyLpi0(encodeToString, str3, strArr2[nextInt]);
@@ -2403,7 +2497,9 @@ public class Ledao {
                 } else {
                     str2 = "失败 ❌ " + verifyLpi0;
                 }
-                log.log("      [lpi1] 自检 " + str2 + "   " + doFinal.length + " 字节密文 → " + encodeToString.length() + " 字符（umid 与明文按用户要求不打）");
+                log.log("      [" + com.ledao.tester.Ledao.lpFieldName(this.ident.get("mobileModel"), str)
+                        + "] 自检 " + str2 + "   " + doFinal.length + " 字节密文 → "
+                        + encodeToString.length() + " 字符（key[" + nextInt + "]=ts%15；umid 与明文按用户要求不打）");
             } catch (Throwable unused) {
             }
         }
@@ -2861,6 +2957,28 @@ public class Ledao {
             TreeMap<String, String> treeMap2 = this.ident;
             treeMap2.put("access_token", treeMap2.get("token"));
         }
+        /* ★ v5.0.27：没抓到本体版本号时，直接从已安装的步道乐跑 APK 读取（默认 229/4.2.9 只作最后兜底） */
+        try {
+            String vNow = this.ident.get("version");
+            String vnNow = this.ident.get("version_name");
+            if (vNow == null || vNow.length() == 0 || "229".equals(vNow)
+                    || vnNow == null || vnNow.length() == 0 || "4.2.9".equals(vnNow)) {
+                android.content.Context c = AppCtx.get();
+                if (c != null) {
+                    android.content.pm.PackageInfo pi = c.getPackageManager()
+                            .getPackageInfo("com.lptiyu.tanke", 0);
+                    String vc = String.valueOf(pi.getLongVersionCode());
+                    String vnm = pi.versionName == null ? "" : pi.versionName.trim();
+                    if (vc.length() > 0 && !"0".equals(vc)) {
+                        this.ident.put("version", vc);
+                    }
+                    if (vnm.length() > 0) {
+                        this.ident.put("version_name", vnm);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return i;
     }
 
@@ -2903,37 +3021,6 @@ public class Ledao {
         sb.append("]}");
         this.lastStepTotal = max2;
         return sb.toString();
-    }
-
-    public JSONObject refreshToken() {
-        JSONObject optJSONObject;
-        String str = this.ident.get("token");
-        String str2 = this.ident.get("refresh_token");
-        if (str == null || str2 == null) {
-            return null;
-        }
-        TreeMap treeMap = new TreeMap();
-        treeMap.put("access_token", str);
-        treeMap.put("token", str);
-        treeMap.put("refresh_token", str2);
-        JSONObject call = call("Login/RefreshToken", (Map<String, String>) treeMap, 2, false, false);
-        if (call.optInt("status") == 1 && (optJSONObject = call.optJSONObject("data")) != null) {
-            String optString = optJSONObject.optString("access_token", str);
-            this.ident.put("token", optString);
-            this.ident.put("access_token", optString);
-            String optString2 = optJSONObject.optString("refresh_token", "");
-            if (optString2.length() > 0) {
-                this.ident.put("refresh_token", optString2);
-            }
-            String optString3 = optJSONObject.optString("uid", "");
-            if (optString3.length() > 0) {
-                this.ident.put("uid", optString3);
-            }
-        }
-        // ★ TokenLease(1)：续期结果**当场落盘**。refresh_token 是轮换的 —— 服务端换发
-        //   新的那一刻旧的作废，不落盘 = 把续期链弄断（下次启动必 102、只能重抓）。
-        TokenLease.afterRenew(this.ident, call.optInt("status") == 1);
-        return call;
     }
 
     public void resetFaceState() {
@@ -3146,6 +3233,12 @@ public class Ledao {
 
     /** 这一场拿到的本校规则（可能是 null / 只有内置兜底） */
     private volatile SchoolRule faceRule;
+    /** ★ v5.0.27：规则里其余会影响提交口径的开关（gyroscope_type 等），起跑前交进来 */
+    private volatile SchoolRule ruleExtra;
+
+    public void applyRuleExtras(SchoolRule r) {
+        this.ruleExtra = r;
+    }
 
     /** 判定依据原文：服务端 is_register_face / is_check_face / is_face 回的是什么 */
     private static volatile String faceEvidence = "";
@@ -3171,6 +3264,15 @@ public class Ledao {
             com.ledao.tester.Ledao leg = new com.ledao.tester.Ledao(new LegacyLog(this.log));
             leg.applyIdentity(new TreeMap<String, String>(this.ident));
             this.legacy = leg;
+            /* ★ v5.0.27：把规则里的风控开关交给引擎（gyroscope_type 等；引擎等到 beforeRun 回包还会再读一次） */
+            try {
+                SchoolRule rx = this.ruleExtra;
+                if (rx != null) {
+                    legacyPut(leg, "gyroscopeType", rx.gyroOff() ? "0" : "1");
+                    legacyPut(leg, "faceVerifyType", rx.faceVerifyType == null ? "1" : rx.faceVerifyType);
+                }
+            } catch (Throwable unusedRule) {
+            }
             /* ★ 只有一种情况按开关：**服务端实拉回来的值说本校没注册刷脸服务**
                （is_register_face / is_check_face / is_face 三个都是 0 或没下发）。
                为什么必须从外面按：原版 run() 里那几个字段的初值是它构造函数里写死成 true 的，

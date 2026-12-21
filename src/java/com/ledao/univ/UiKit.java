@@ -43,8 +43,8 @@ public final class UiKit {
 
     public static LinearLayout card(Activity activity, int i, int i2) {
         LinearLayout col = col(activity);
-        col.setBackground(round(i, i2, dp(activity, 20)));
-        col.setPadding(dp(activity, 13), dp(activity, 11), dp(activity, 13), dp(activity, 12));
+        col.setBackground(Mbe.box(activity, i, 20f));
+        col.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 13));
         LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
         layoutParams.bottomMargin = dp(activity, 10);
         col.setLayoutParams(layoutParams);
@@ -101,6 +101,7 @@ public final class UiKit {
         TextView textView = new TextView(activity);
         textView.setText(str);
         textView.setTextSize(f);
+        Sketch.font(textView);
         return textView;
     }
 
@@ -122,12 +123,11 @@ public final class UiKit {
         button.setTag(str);
         try {
             int parseColor = Color.parseColor(str);
-            GradientDrawable gradientDrawable = new GradientDrawable();
-            gradientDrawable.setShape(0);
-            gradientDrawable.setColor(parseColor);
-            gradientDrawable.setCornerRadius(dp((Activity) button.getContext(), 24));
-            button.setBackground(gradientDrawable);
-            button.setTextColor(Q.on(parseColor));
+            button.setBackground(Sketch.button(button.getContext(), parseColor, Sketch.INK, 15f));
+            button.setTextColor(Sketch.onColor(parseColor));
+            button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            Sketch.font(button);
+            Sketch.press(button);
         } catch (Throwable unused) {
         }
     }

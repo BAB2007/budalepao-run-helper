@@ -182,7 +182,7 @@ public final class Err {
             return "连接被拒：本地代理端口没在监听，或目标端口不通";
         }
         if (name.endsWith("SSLHandshakeException") || name.endsWith("CertificateException")) {
-            return "证书握手失败：抓包 CA 没装好，或系统时间不对";
+            return "证书握手失败：被本机抓包代理拦了，或系统时间不对";
         }
         if (name.endsWith("JSONException")) {
             return "JSON 解析失败：服务端返回的不是预期格式（多半是被拦了/返回了 HTML）";

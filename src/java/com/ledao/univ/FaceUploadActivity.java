@@ -64,7 +64,7 @@ public final class FaceUploadActivity extends Activity {
         super.onCreate(b);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Q.BG);
+        root.setBackground(Sketch.paper(this, Q.BG));
 
         root.addView(buildTopBar());
 
@@ -87,6 +87,8 @@ public final class FaceUploadActivity extends Activity {
         root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1.0f));
 
         setContentView(root);
+        Sketch.applyFonts(root);
+        Sketch.enter(col);
         refresh();
     }
 
@@ -102,10 +104,10 @@ public final class FaceUploadActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(Color.parseColor("#F5F8F4"));
+        bar.setBackgroundColor(0);
         bar.setPadding(Q.dp(this, 9), Q.dp(this, 8), Q.dp(this, 9), Q.dp(this, 8));
 
-        Button back = Q.btn(this, "← 返回", Q.GRAY, 12.5f);
+        Button back = Mbe.iconButton(this, "back", Mbe.WHITE);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -114,14 +116,16 @@ public final class FaceUploadActivity extends Activity {
         });
         bar.addView(back);
 
-        TextView t = UiKit.label(this, "🧑 人脸上传", 16.0f);
+        TextView t = UiKit.label(this, "人脸上传", 17.0f);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         t.setTextColor(Q.INK);
         t.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1.0f);
         t.setLayoutParams(lp);
         bar.addView(t);
 
-        Button rf = Q.btn(this, "🔄 规则", Q.SKY, 12.5f);
+        Button rf = Q.btn(this, "规则", Q.SKY, 12.5f);
+        Mbe.icon(rf, "refresh", 16f);
         rf.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -152,14 +156,14 @@ public final class FaceUploadActivity extends Activity {
         tvPanel.setTypeface(android.graphics.Typeface.MONOSPACE);
         tvPanel.setTextIsSelectable(true);
         tvPanel.setLineSpacing(Q.dp(this, 1), 1.0f);
-        tvPanel.setBackground(Q.roundRect(this, Color.parseColor("#F3F7F3"), 0, 10));
+        tvPanel.setBackground(Sketch.flat(this, Mbe.CREAM, Mbe.INK, 14f));
         tvPanel.setPadding(Q.dp(this, 8), Q.dp(this, 6), Q.dp(this, 8), Q.dp(this, 7));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = Q.dp(this, 7);
         card.addView(tvPanel, lp);
 
         tvConfig = UiKit.label(this, "", 10.5f);
-        tvConfig.setTextColor(Color.parseColor("#2C3A31"));
+        tvConfig.setTextColor(Q.INK);
         tvConfig.setTypeface(android.graphics.Typeface.MONOSPACE);
         tvConfig.setTextIsSelectable(true);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(-1, -2);
@@ -230,14 +234,16 @@ public final class FaceUploadActivity extends Activity {
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
         rp.topMargin = Q.dp(this, 6);
 
-        Button check = Q.btn(this, "🧪 只查重（不开跑）", Q.SKY, 12.0f);
+        Button check = Q.btn(this, "只查重（不开跑）", Q.SKY, 12.0f);
+        Mbe.icon(check, "face", 16f);
         check.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dedupSelfCheck();
             }
         });
-        Button clear = Q.btn(this, "🧹 清空查重库", Q.GRAY, 12.0f);
+        Button clear = Q.btn(this, "清空查重库", Q.GRAY, 12.0f);
+        Mbe.icon(clear, "clear", 16f);
         clear.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -261,7 +267,7 @@ public final class FaceUploadActivity extends Activity {
             tvPanel.setText(rule.panel());
         } else {
             tvPanel.setText("还没有实拉过本校规则。\n\n"
-                    + "回主界面点「📲 提取令牌」，等日志出现「[规则] 已记住本校规则」再回到这里 ——\n"
+                    + "回主界面点「提取令牌」，等日志出现「[规则] 已记住本校规则」再回到这里 ——\n"
                     + "页面会按服务端回包里的 run_face_verify_config 自动生成本场的人脸框。");
         }
 
@@ -277,6 +283,12 @@ public final class FaceUploadActivity extends Activity {
         } else if (!rule.faceRegistered()) {
             tvWhy.setText("状态：本校未注册刷脸服务 → 不生成人脸框，这一场 run_face_verify_id 传 0");
             tvCount.setText("本场刷脸次数：0 次");
+        } else if (rule.faceAlipay()) {
+            tvWhy.setText("状态：face_verify_type=2（支付宝小程序核验）→ 无需本地照片；起跑/途中/跑后会按规则跳转支付宝并轮询 Run2/getZfbFaceVerifyRecord");
+            tvCount.setText("本场刷脸：跑前 " + (rule.faceStart ? "1 次" : "不扫")
+                    + " · 跑中 " + (rule.faceMiddle ? (Math.max(1, rule.middleNum) + " 次，≥" + rule.middleDistance + " m") : "不扫")
+                    + " · 跑后 " + (rule.faceStop ? "1 次" : "不扫")
+                    + "\n（支付宝核验不生成下面的人脸照片框）");
         } else if (slots.isEmpty()) {
             tvWhy.setText("状态：注册了刷脸服务，但这一场三个开关都是 0 → 这一场不用扫");
             tvCount.setText("本场刷脸次数：0 次");
@@ -289,10 +301,9 @@ public final class FaceUploadActivity extends Activity {
                     .append(" · 跑中 ").append(rule.faceMiddle ? (rule.middleNum + " 次，≥" + rule.middleDistance + " m") : "不扫")
                     .append(" · 跑后 ").append(rule.faceStop ? "扫 1 次" : "不扫");
             int eng = FaceSlots.engineCount(slots);
-            if (eng < slots.size()) {
-                sb.append("\n备注：本版引擎真正会发的是 ").append(eng).append(" 次（跑前 + 跑中第 1 次）；")
-                        .append("跑后 / 跑中第 2 次起的照片先存着，等引擎支持对应请求再用");
-            }
+            sb.append("\n引擎口径：本场 ").append(eng).append("/").append(slots.size())
+                    .append(" 个槽全部会发（途中 type=2 × ").append(rule.faceMiddle ? Math.max(1, rule.middleNum) : 0)
+                    .append("，跑后 type=1").append(rule.faceStop ? " × 1" : " × 0").append("）");
             tvCount.setText(sb.toString());
         }
 
@@ -346,6 +357,14 @@ public final class FaceUploadActivity extends Activity {
 
     /** 🧪 只查重、不开跑：跑的就是起跑那一下用的同一段判定（FaceVault.findSame） */
     private void dedupSelfCheck() {
+        if (rule != null && rule.faceAlipay()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("起跑查重自检")
+                    .setMessage("本校 face_verify_type=2 走支付宝小程序核验，不用本地照片，无需查重。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
         List<FaceSlots.Slot> slots = FaceSlots.plan(rule);
         long now = System.currentTimeMillis();
         StringBuilder sb = new StringBuilder();
@@ -372,13 +391,13 @@ public final class FaceUploadActivity extends Activity {
         if (missing) {
             sb.append("结论：还有格子没设，设满再看");
         } else if (blocked) {
-            sb.append("结论：照现在这样点「▶ 开始跑步」，会在起跑前被「照片重复了」拦下（本场不开跑、一个包都不发）。\n")
-                    .append("要么换一张没用过的，要么点下面「🧹 清空查重库」（清完同一张就能再用）。");
+            sb.append("结论：照现在这样点「开始跑步」，会在起跑前被「照片重复了」拦下（本场不开跑、一个包都不发）。\n")
+                    .append("要么换一张没用过的，要么点下面「清空查重库」（清完同一张就能再用）。");
         } else {
             sb.append("结论：起跑查重这关会放过 ✅（这一枪只看本机查重库，不联网、不开跑、不发任何包）");
         }
         new AlertDialog.Builder(this)
-                .setTitle("🧪 起跑查重自检")
+                .setTitle("起跑查重自检")
                 .setMessage(sb.toString())
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("清空查重库", new DialogInterface.OnClickListener() {
@@ -456,10 +475,10 @@ public final class FaceUploadActivity extends Activity {
         if (has) {
             row.addView(Q.avatar(this, f, 72));
         } else {
-            TextView ph = UiKit.label(this, "🖼", 22.0f);
-            ph.setGravity(Gravity.CENTER);
-            ph.setTextColor(Color.parseColor("#B9C6BC"));
-            ph.setBackground(Q.roundRect(this, Color.parseColor("#F1F5F1"), 0, 12));
+            ImageView ph = new ImageView(this);
+            ph.setImageDrawable(new MbeIcon(this, "face", 30f));
+            ph.setBackground(Mbe.box(this, Mbe.CREAM, 14f));
+            ph.setPadding(Q.dp(this, 16), Q.dp(this, 16), Q.dp(this, 16), Q.dp(this, 16));
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(Q.dp(this, 72), Q.dp(this, 72));
             plp.rightMargin = Q.dp(this, 9);
             row.addView(ph, plp);
@@ -468,7 +487,8 @@ public final class FaceUploadActivity extends Activity {
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.VERTICAL);
 
-        Button pick = Q.btn(this, has ? "🔁 换一张" : "📷 选照片", has ? Q.SKY : Q.LEMON, 12.5f);
+        Button pick = Q.btn(this, has ? "换一张" : "选照片", has ? Q.SKY : Q.LEMON, 12.5f);
+        Mbe.icon(pick, "face", 16f);
         pick.setMinimumHeight(Q.dp(this, 38));
         pick.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -480,14 +500,14 @@ public final class FaceUploadActivity extends Activity {
 
         LinearLayout line = new LinearLayout(this);
         line.setOrientation(LinearLayout.HORIZONTAL);
-        Button pv = Q.btn(this, "👁 预览", Q.GRAY, 11.5f);
+        Button pv = Q.btn(this, "预览", Q.GRAY, 11.5f);
         pv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 preview(s);
             }
         });
-        Button del = Q.btn(this, "🗑 删除", Q.DANGER, 11.5f);
+        Button del = Q.btn(this, "删除", Q.DANGER, 11.5f);
         del.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -668,6 +688,17 @@ public final class FaceUploadActivity extends Activity {
             if (!tmp.renameTo(target)) {
                 copy(tmp, target);
                 tmp.delete();
+            }
+            /* ★ v5.0.28（2.7）：保存后按当前 uid 写 EXIF UserComment=MD5(uid)（失败不拦选图） */
+            try {
+                String uidNow = SchoolRule.valueOfIdent(
+                        getSharedPreferences("ledao", 0).getString("ident", ""), "uid");
+                if (uidNow.length() > 0) {
+                    boolean exifOk = com.ledao.tester.Ledao.writeFaceExif(target, uidNow);
+                    Log.i("LedaoTester", "[人脸页] EXIF UserComment="
+                            + (exifOk ? "MD5(uid) 已写入" : "未改动（原字节保留）"));
+                }
+            } catch (Throwable ignoreExif) {
             }
             /* ★ 这里以前还有一句 FaceVault.put(target) —— 那是 5.0.6 的 bug：
                选照片 = 立刻把这张图写进「10 天查重库」，随后起跑查重拿它跟它自己比，

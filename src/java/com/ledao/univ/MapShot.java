@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.util.Base64;
 import com.ledao.univ.Ledao;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -68,43 +69,57 @@ public class MapShot {
         return new SimpleDateFormat("yyyy.MM.dd", Locale.US).format(new Date(j * 1000));
     }
 
-    private static void drawAmapLogo(Canvas canvas, int i, int i2) {
-        float f = i;
-        float f2 = 0.0325f * f;
-        float f3 = 0.0155f * f;
-        float f4 = i2 - (f * 0.0205f);
-        Paint paint = new Paint(1);
-        paint.setColor(Color.parseColor("#C9F2A8"));
-        float f5 = 0.3f * f2;
-        canvas.drawRoundRect(new RectF(f3, f4 - (1.02f * f2), (1.06f * f2) + f3, f4), f5, f5, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.16f * f2);
-        paint.setColor(Color.parseColor("#8ADBF3"));
-        float f6 = 0.1f * f2;
-        canvas.drawArc(new RectF(f3 - f6, f4 - (1.55f * f2), (1.35f * f2) + f3, f4 - f6), -72.0f, 108.0f, false, paint);
-        paint.setStyle(Paint.Style.FILL);
-        Path path = new Path();
-        float f7 = (2.08f * f2) + f3;
-        float f8 = f4 - (1.19f * f2);
-        path.moveTo(f7, f8);
-        path.lineTo((0.09f * f2) + f3, (0.06f * f2) + f4);
-        float f9 = (1.1f * f2) + f3;
-        float f10 = f4 - (0.34f * f2);
-        path.lineTo(f9, f10);
-        path.close();
-        paint.setColor(Color.parseColor("#1E7FE0"));
-        canvas.drawPath(path, paint);
-        Path path2 = new Path();
-        path2.moveTo(f7, f8);
-        path2.lineTo(f9, f10);
-        path2.lineTo((1.85f * f2) + f3, f4 - (0.46f * f2));
-        path2.close();
-        paint.setColor(Color.parseColor("#5CB8F0"));
-        canvas.drawPath(path2, paint);
-        paint.setColor(Color.parseColor("#7E868F"));
-        paint.setTextSize(f2);
-        paint.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText("高德地图", f3 + (2.2f * f2), f4 - (f2 * 0.08f), paint);
+    /**
+     * 高德地图标记（官方 logo@2x 里的 40×40 图标：四格圆角底 + 蓝色纸飞机）。
+     * v5.0.32：旧版按想象画几何图形（绿方块 + 蓝弧线 + 两片三角），实机截图里明显走样；
+     * 现直接内嵌官方图标位图，按真机尺寸等比缩放，右侧仍写灰字「高德地图」。
+     */
+    private static final String AMAP_ICON_B64 =
+            "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAFjUlEQVR42sWYW2xUVRSGv3Vuc2sLlLYDpVAslFvFUigqiXiB"
+            + "GBMhgJpo9AWN0RhjYmJ4MaKRmJDAizGRxPiiYGKMCV5iQESQAAqlIgSpQSWGdoaWay9QemamM3O2D9PCTGemc1oKXU9zTtbZ"
+            + "65u917/32kvIYW3qxMpI8tpGW/U0xpXtjxMTpZQM9bvPXEWJBG8+R+NxbkSjuDERUSLiaCJ9hqYd1XX9Pb9lNWf5pT9cUqeD"
+            + "VxMX9ner9gVKOVIoyO0A5gK2DKO52OtdKSJ9g++1wR8hdXJpOPHPuS4nXOcGbqxNKSWxePyBHtvuiCpVmwF4UZ2quJz472DE"
+            + "ueZjnC2RTJZEbPt3pZTvJmBn4tL+8YRLKuhLZEBO6I1GdwNoreqPFd2qvW684H5p01nzpQdTy3zfn0g8EovF5hnR5PWN45Fz"
+            + "v7XrbD5iEQ4nqK7WsLTsnOx3nPeMiOppvJtgRzp0tjRZHDmvU9ETwQ76aAjGc/o6jvOYEVO2/26AHbugs+WYxeGwDgqmdtnE"
+            + "K7zc6If68mTu3ISJRoKYdifBjl/U2HrMw4GQPrB2MK3L5prP5EYyFbq+Iplv6zGNXCfEWNjJSxpbmz3sa9XTIqbg2m2BySYA"
+            + "AQtqJqm8+7cx1mCnrqRmbO85fch0DMB1Ouhzi0gOMN1XlmS4JRwzwFOX4d2DOj+czZHSCqZ19dHekcRYUEwibcLqg86w4942"
+            + "YMsV2PQr7PwbcmbLIFw4CTV+EnqmTz6B3DZga+cEPmyawLd/g1J5ckhBVWcf588nIeiBkuxw9RVjPIOhrhI+O9rA/jM1qEGK"
+            + "QnDFBkzxZLkETJg1aYwAz3cX8/nRBn4+U4NTSPgKqroG4CyBat+Qwi5lC8uHF4grwI6eYrY31bPnr9mFwdLhwslUKTLTD0bu"
+            + "7xYVEMiwgBevB9h+dBE/ttSSdLtVpsMBVHrBr+d1LySQnICXegPsaKpn1+k5JEdSQyiY0W0TGoQrNaHMGvaTQgLJAFTAJ4ca"
+            + "+fp4HQlnhKefguruCG2hgaLOq8H04ctLNwLJKPkFeG5JC6sWnkUXNSK4md0R2kIDFYkO1PhzimKkAskABCgNRNnw+BF2vPQN"
+            + "y2tD7uB6IrSG0sqlaj9Zxd0olzcLcNBmlF5n89r9bHt+F3WVV/LnXE8vrW1pcHk249EKBEBa4nsKrufef4N8dKiWti7/TbjK"
+            + "7k46QuYtpyIdZgUKLu2gNa+PMbdUFbqKxkTlPaeG3LYUfHoS3j8EgXY7c+ZMgTkBsi4W+QRiCdc34CYHr7iWqyHw+mL46Skn"
+            + "E04DqizXcAANQVdw+XNw2MGrNe6dcWvzlVIFEzwjGmPJVPe+xtXe3hFXMqsWK1pCoEVsjNA1+ssD4HFfd4S98MGFwn5+ncmj"
+            + "uo+sXZpSgmbbGP90ENx3gvV1CnGpkMrJ7mNpIiPZlVNWOwXmT0sBii7s+mQBn6/V+OIFqCofHtI0hLKJ7uLooDRNxBnNLK5Z"
+            + "KuixCO+8VcuShcUAzK+AV1bDuocEvzc36NTJ7hPfp9GvaSK9owFc1wjLGop5+9WqrH7e4lp48xm4f74gIqNe3ok6VzVD1w+P"
+            + "BrC6DL7/eHb+f2/B6gfhtTUwI3gLsrLMfYwKk91awOPZqGnaiPPQNAWvizN3aim8/CQ8/bAQ8InrGSw1cBYWsckQkT/t/v4D"
+            + "fdHoijvVXRBg0SyYNx0sy023FRb7+apc5IIG4DPNtV7T7LzT/Rmv5U4gS/20LQvw4s2TRERuFHm9DT7Lujye3VURWF5E6xMl"
+            + "NIpIPLNgFQkHPJ5ZJT7fd6auq7sNd48H59lStj9azFwRuZqzy5/WVapNOM4b8URijVKqwkn1i7N8fR4Peto20toPpyKu81J5"
+            + "hb4ijYszveysNNgmIuGhfv8D6pMUDBlsLNEAAAAASUVORK5CYII=";
+
+    /** 左下角「高德地图」署名（图标位图 + 灰字；位置/字号按 540×1059 真机原图量）。 */
+    private static void drawAmapLogo(Canvas cv, int w, int h) {
+        float u = w * 0.0325f;                    // 一个 u = 17.6 px @540（字高）
+        float x0 = w * 0.0155f;
+        float yb = h - w * 0.0205f;               // 文字基线
+        float side = u * 1.06f;                   // 图标边长 ≈18.6 px（真机实测约 18×18）
+
+        Bitmap ic = null;
+        try {
+            byte[] raw = Base64.decode(AMAP_ICON_B64, Base64.DEFAULT);
+            ic = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+        } catch (Throwable ignore) { }
+        if (ic != null) {
+            Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            cv.drawBitmap(ic, null, new RectF(x0, yb - side, x0 + side, yb), bp);
+            ic.recycle();
+        }
+
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.parseColor("#7E868F"));  // 「高德地图」
+        p.setTextSize(u);
+        p.setTextAlign(Paint.Align.LEFT);
+        cv.drawText("高德地图", x0 + side + u * 0.18f, yb - u * 0.08f, p);
     }
 
     private static void drawEndMark(Canvas canvas, float f, float f2, int i) {

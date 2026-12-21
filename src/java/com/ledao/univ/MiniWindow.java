@@ -163,11 +163,7 @@ public final class MiniWindow {
         box = linearLayout;
         linearLayout.setOrientation(1);
         box.setPadding(dp(context, MARGIN_DP), dp(context, MARGIN_DP), dp(context, MARGIN_DP), dp(context, MARGIN_DP));
-        GradientDrawable gradientDrawable = new GradientDrawable();
-        gradientDrawable.setColor(-435152364);
-        gradientDrawable.setCornerRadius(dp(context, 10));
-        gradientDrawable.setStroke(dp(context, 1), -2143301494);
-        box.setBackground(gradientDrawable);
+        box.setBackground(Sketch.card(context, -435152364, -2143301494, 10f));
         LinearLayout linearLayout2 = new LinearLayout(context);
         linearLayout2.setOrientation(0);
         linearLayout2.setGravity(16);
@@ -208,6 +204,10 @@ public final class MiniWindow {
         box.addView(tvL2);
         box.addView(tvL3);
         drag(context, tvTitle);
+        Sketch.applyFonts(box);
+        Sketch.press(btnFold);
+        Sketch.press(btnBack);
+        Sketch.press(btnStop);
         view = box;
         render();
         applyWidth(context);
@@ -557,12 +557,8 @@ public final class MiniWindow {
     }
 
     /** 小窗里那个键的底：圆角 + 描边（原来只有文字，手指都不知道往哪儿点） */
-    private static GradientDrawable keyBg(Context context, int fill, int stroke) {
-        GradientDrawable gradientDrawable = new GradientDrawable();
-        gradientDrawable.setColor(fill);
-        gradientDrawable.setCornerRadius(dp(context, 7));
-        gradientDrawable.setStroke(dp(context, 1), stroke);
-        return gradientDrawable;
+    private static android.graphics.drawable.Drawable keyBg(Context context, int fill, int stroke) {
+        return Sketch.button(context, fill, stroke, 8f);
     }
 
     /* ★ v5.0.9：原来返回的是「有颜色、没底、没最小尺寸」的 TextView —— 看着不像按钮。
@@ -582,6 +578,8 @@ public final class MiniWindow {
         button.setMinHeight(0);
         button.setMinimumHeight(dp(context, 26));
         button.setBackground(keyBg(context, Color.parseColor("#2E5B45"), Color.parseColor("#6FBF8F")));
+        Sketch.font(button);
+        Sketch.press(button);
         try {
             button.setBackgroundTintList(null);
         } catch (Throwable unused) {

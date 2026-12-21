@@ -128,7 +128,7 @@ public class CampusMapView extends View {
         this.route = new ArrayList();
         this.trace = new ArrayList();
         this.hasCur = false;
-        this.markerSpec = "c:#1B7A4B";
+        this.markerSpec = "c:#2BB8A6";
         this.editMode = false;
         this.userMoved = false;
         this.lastMarkerX = -999.0f;
@@ -157,7 +157,7 @@ public class CampusMapView extends View {
         paint2.setStyle(Paint.Style.STROKE);
         paint2.setStrokeCap(Paint.Cap.ROUND);
         paint2.setStrokeJoin(Paint.Join.ROUND);
-        paint3.setColor(-14976437);
+        paint3.setColor(0xFF2BB8A6);
         paint3.setStyle(Paint.Style.STROKE);
         paint3.setStrokeCap(Paint.Cap.ROUND);
         paint3.setStrokeJoin(Paint.Join.ROUND);
@@ -176,7 +176,7 @@ public class CampusMapView extends View {
         paint8.setColor(-1);
         paint9.setColor(-872415232);
         paint9.setTextSize(sp(10.0f));
-        paint10.setColor(Color.parseColor("#1B7A4B"));
+        paint10.setColor(Color.parseColor("#13897C"));
         paint10.setAlpha(90);
         paint10.setStyle(Paint.Style.STROKE);
         paint10.setStrokeCap(Paint.Cap.ROUND);
@@ -224,7 +224,7 @@ public class CampusMapView extends View {
         float dp = dp(13.0f);
         float f3 = f2 - (1.62f * dp);
         Bitmap avatarBitmap = avatarBitmap();
-        int i2 = -14976437;
+        int i2 = 0xFF2BB8A6;
         try {
             String str = this.markerSpec;
             if (str != null && str.startsWith("c:")) {
@@ -232,7 +232,7 @@ public class CampusMapView extends View {
             }
             i = i2;
         } catch (Throwable unused) {
-            i = -14976437;
+            i = 0xFF2BB8A6;
         }
         this.pMark.setStyle(Paint.Style.FILL);
         this.pMark.setAntiAlias(true);
@@ -550,13 +550,13 @@ public class CampusMapView extends View {
             return;
         }
         if (this.blank) {
-            canvas2.drawColor(Color.parseColor("#DDE6E0"));
+            canvas2.drawColor(Color.parseColor("#F7EFDD"));
             this.pHint.setTextAlign(Paint.Align.CENTER);
             canvas2.drawText("还没拿到这所学校的跑区", width / 2.0f, height / 2.0f - dp(8.0f), this.pHint);
-            canvas2.drawText("点「📲 提取令牌」取一次就行", width / 2.0f, height / 2.0f + dp(14.0f), this.pHint);
+            canvas2.drawText("点「提取令牌」取一次就行", width / 2.0f, height / 2.0f + dp(14.0f), this.pHint);
             return;
         }
-        canvas2.drawColor(Color.parseColor("#DDE6E0"));
+        canvas2.drawColor(Color.parseColor("#F7EFDD"));
         double d4 = width;
         double worldX = worldX(this.centerLon, this.zoom) - (d4 / 2.0d);
         double d5 = height;
@@ -912,7 +912,7 @@ public class CampusMapView extends View {
 
     public void setMarkerSpec(String str) {
         if (str == null) {
-            str = "c:#1B7A4B";
+            str = "c:#2BB8A6";
         }
         this.markerSpec = str;
         invalidate();

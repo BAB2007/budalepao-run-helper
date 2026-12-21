@@ -43,19 +43,25 @@ public final class Campus {
     public final List<String> cpNames;
     /** 一句话说明这套坐标哪来的，塞日志用 */
     public final String source;
-    /** 打卡点是不是服务端下发的真坐标（false = 跑区内撒的候选） */
+    /** 打卡点是不是服务端下发的真坐标（false = 服务端没下发，不能规划计分路线） */
     public final boolean cpsReal;
+    /** ★ v5.0.27：跑区真实多边形 {lat,lon} 与禁跑区（来自 SchoolRule.poly / invalidPoly） */
+    public final List<double[]> poly;
+    public final List<double[]> invalidPoly;
 
-    private Campus(double[] z, List<double[]> c, List<String> n, boolean real, String s) {
+    private Campus(double[] z, List<double[]> c, List<String> n, boolean real, String s,
+                   List<double[]> poly, List<double[]> bad) {
         this.zone = z;
         this.cps = c;
         this.cpNames = n;
         this.cpsReal = real;
         this.source = s;
+        this.poly = poly == null ? new ArrayList<double[]>() : poly;
+        this.invalidPoly = bad == null ? new ArrayList<double[]>() : bad;
     }
 
     public static Campus empty(String why) {
-        return new Campus(null, new ArrayList<double[]>(), new ArrayList<String>(), false, why);
+        return new Campus(null, new ArrayList<double[]>(), new ArrayList<String>(), false, why, null, null);
     }
 
     /** 第 i 个打卡点的名字；没有就是空串（界面上退回 "#n"） */
@@ -88,12 +94,12 @@ public final class Campus {
                 names.add(nm == null ? "" : nm.trim());
             }
         } else {
-            cps = scatter(z, n, 20260101L);
+            /* ★ v5.0.27：服务端没下发打卡点坐标时**不再撒假候选点** ——
+               撒出来的点没有服务端 point_id/game_id，跑完必被判「点位不合规/打卡点异常」。
+               这里给空表，界面提示「先补拉点表/换校区」，startRun 也据此拦下开跑。 */
+            cps = new ArrayList<double[]>();
             real = false;
-            cpSrc = "服务端没下发坐标，按跑区撒 " + cps.size() + " 个候选";
-            for (int i = 0; i < cps.size(); i++) {
-                names.add("");
-            }
+            cpSrc = "服务端没下发打卡点坐标（不再撒候选点；先点「🔄 刷新点」或重新提取令牌）";
         }
         /* ★★★ v5.0.19 多校区：跑区框和点表可能不是同一块地
            （服务端 run_zone_latlng 给一条、point_list 给另一条），这时按框定位的地图会把
@@ -116,7 +122,7 @@ public final class Campus {
         }
         String src = String.format(Locale.US, "beforeRunV260 跑区 %.5f~%.5f / %.5f~%.5f · %s%s",
                 z[2], z[0], z[1], z[3], cpSrc, zAdj);
-        return new Campus(z, cps, names, real, src);
+        return new Campus(z, cps, names, real, src, r.poly, r.invalidPoly);
     }
 
     public boolean has() {
@@ -158,7 +164,23 @@ public final class Campus {
     }
 
     public boolean contains(double lat, double lon) {
-        return has() && lat <= zone[0] && lat >= zone[2] && lon >= zone[1] && lon <= zone[3];
+        if (!has()) {
+            return false;
+        }
+        if (!(lat <= zone[0] && lat >= zone[2] && lon >= zone[1] && lon <= zone[3])) {
+            return false;
+        }
+        /* ★ v5.0.27：有真实多边形顶点时按多边形判（非矩形跑区），并排除禁跑区 */
+        if (poly != null && poly.size() >= 3) {
+            if (!SchoolRule.pointInPoly(poly, lat, lon)) {
+                return false;
+            }
+            if (invalidPoly != null && invalidPoly.size() >= 3
+                    && SchoolRule.pointInPoly(invalidPoly, lat, lon)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 缩到跑区里的最近点；跑区外就拉回边界内 3 m */
@@ -212,7 +234,7 @@ public final class Campus {
             return source;
         }
         return String.format(Locale.US, "跑区 %.0f × %.0f m · 打卡点 %d 个（%s）",
-                widthM(), heightM(), cps.size(), cpsReal ? "服务端下发" : "按跑区撒的候选");
+                widthM(), heightM(), cps.size(), cpsReal ? "服务端下发" : "服务端没下发，不能规划");
     }
 
     /**

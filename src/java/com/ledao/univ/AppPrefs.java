@@ -12,20 +12,16 @@ public class AppPrefs {
     public static final String K_BG = "th_bg";
     public static final String K_BGIMG = "th_bgimg";
     public static final String K_CUSTOM = "marker_custom";
-    public static final String K_DIST = "p_dist";
     public static final String K_FG = "th_fg";
     public static final String K_MARKER = "marker";
     public static final String K_MINI = "mini_win";
-    public static final String K_PACE_HI = "p_pace_hi";
-    public static final String K_PACE_LO = "p_pace_lo";
     public static final String K_ROUTE_EDIT = "route_edit";
     public static final String K_ROUTE_OPEN = "route_open";
     public static final String K_TERM_DONE = "term_done";
     public static final String K_TERM_GOAL = "term_goal";
     public static final String NAME = "ledao";
     public static final String[][] THEMES = {new String[]{"经典绿", "#F2F5F3", "#1F2A22", "#1B7A4B"}, new String[]{"夜间黑", "#12161A", "#E6EDF3", "#2E9E6B"}, new String[]{"暖阳橙", "#FFF7EF", "#4A3423", "#E06C1B"}, new String[]{"海洋蓝", "#F0F6FF", "#17304D", "#1565C0"}, new String[]{"樱花粉", "#FFF3F7", "#4A2433", "#D81B60"}};
-    public static final String[] PACES = {"3.5", "4.0", "4.5", "5.0", "5.5", "6.0"};
-    public static final String[] DISTS = {"2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "5.0"};
+    /* ★ v5.0.28（3.4）：PACES / DISTS 硬编码档位已删（无引用，起跑参数来自 SchoolRule）。 */
 
     public static int accent(Context context) {
         return sp(context).getInt(K_ACCENT, -14976437);
@@ -72,10 +68,6 @@ public class AppPrefs {
         return ((int) ((i & 255) * f)) | ((i >>> 24) << 24) | (((int) (((i >> 16) & 255) * f)) << 16) | (((int) (((i >> 8) & 255) * f)) << 8);
     }
 
-    public static float dist(Context context) {
-        return sp(context).getFloat(K_DIST, 2.5f);
-    }
-
     public static int fg(Context context) {
         return sp(context).getInt(K_FG, -14734814);
     }
@@ -94,14 +86,6 @@ public class AppPrefs {
 
     public static int onColor(int i) {
         return lum(i) > 150.0d ? -14734814 : -1643021;
-    }
-
-    public static float paceHi(Context context) {
-        return sp(context).getFloat(K_PACE_HI, 5.6f);
-    }
-
-    public static float paceLo(Context context) {
-        return sp(context).getFloat(K_PACE_LO, 4.3f);
     }
 
     public static int panel(int i, boolean z) {

@@ -3,13 +3,15 @@ package com.ledao.univ;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -26,9 +28,10 @@ import org.json.JSONObject;
  *   1) 自由画 —— 不吸附、不替你改线，笔怎么走就怎么跑；
  *   2) 踩点靠「点亮」—— 线一进打卡点 25 m，那个点当场变亮绿 + ✓ + 名字，还震一下；
  *   3) 报点由线决定 —— 踩到的点里按沿线顺序取首尾两个报给服务端；
- *   4) 一场一废 —— 抽点时会避开上一场报过的那几个点，这场的线也要换；
+ *   4) 一场一废 —— 跑成功一场后路线存档清空，下一场要重新画；抽点时会优先避开上一场报过的点；
  *      ★ v5.0.20：地图上不再把「上一场用过的点」标灰写「已用」—— 所有没选中的点长得一样；
- *   5) 线不合法就**禁止开跑** —— 里程 / 踩点 / 换点 / 线形 / 2 km / 跑区，六条全过才让点「完成」。
+ *      ★ v5.0.31：同点 / 同线不再拦截「完成」（有的学校点少、场地小，允许与上一场相同）；
+ *   5) 线不合法就**禁止开跑** —— 必过点 / 里程 / 离起点 2 km / 跑区 / 30 m 踩点余量，全过才让点「完成」。
  *
  * 一律不再「自动补圈」「自动把点插进线里」：那是把跑变成另一条线，跟「只跑我画的」相违。
  */
@@ -61,7 +64,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
     /** 本场必过的那几个点（点表下标）—— 进场就按本校规则选好，个数固定的 */
     private int[] pair = new int[0];
-    /** 六条校验没过的第一处原因（空串 = 全过） */
+    /** 校验没过的第一处原因（空串 = 全过）；v5.0.31 起不含同点/同线 */
     private String blockWhy = "";
 
     @Override
@@ -73,14 +76,12 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
             minKm = rule.minKm > 0.0d ? rule.minKm : 2.0d;
             maxKm = rule.maxKm > 0.0d ? rule.maxKm : 10.0d;
         }
-        if (minKm < 1.0d) {
-            minKm = 2.0d;
-        }
-        if (minKm > 10.0d) {
+        /* ★ v5.0.27：不再把规则区间夹回写死的 1~10 km —— 规则说多少就是多少 */
+        if (minKm < 0.3d) {
             minKm = 2.0d;
         }
         if (maxKm < minKm) {
-            maxKm = 10.0d;
+            maxKm = Math.max(minKm, 10.0d);
         }
         try {
             used = RouteUsed.load(this);
@@ -89,7 +90,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         }
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F5F8F4"));
+        root.setBackground(Sketch.paper(this, Mbe.BG));
 
         view = new SketchView(this);
         view.setListener(this);
@@ -111,24 +112,25 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         root.addView(buildTop(), topLp());
         root.addView(buildBottom(), bottomLp());
         setContentView(root);
+        Sketch.applyFonts(root);
 
         if (!campus.has()) {
             Toast.makeText(this, "还没有跑区数据 —— 先回主界面点「提取令牌」", Toast.LENGTH_LONG).show();
         } else if (campus.cps.isEmpty()) {
             /* ★ v5.0.21：有点表但一个都属于本跑区 / 服务端压根没给 —— 别让用户对着空白地图猜 */
-            Toast.makeText(this, "本跑区没拿到打卡点 —— 点右上角「🔄 刷新点」按本场跑区重取一次",
+            Toast.makeText(this, "本跑区没拿到打卡点 —— 点底部「刷新点」按本场跑区重取一次",
                     Toast.LENGTH_LONG).show();
         } else if (campus.ptsSpanM() > 2500.0d) {
             /* ★ v5.0.21：多跑区学校服务端可能把别条跑区的点也塞进来，铺开好几公里。
                以前这种场地的视野被压到 15 级（一屏只装 4 km），远的点全在屏幕外 ——
                用户看到的就是「点了路线规划，一个打卡点都没有」。 */
             Toast.makeText(this, String.format(Locale.US,
-                    "打卡点铺开 %.1f 公里 —— 地图整幅缩小了。里面要是有点不属于你要跑的那个校区，点「🔄 刷新点」按本场跑区重取",
+                    "打卡点铺开 %.1f 公里 —— 地图整幅缩小了。里面要是有点不属于你要跑的那个校区，点底部「刷新点」按本场跑区重取",
                     Double.valueOf(campus.ptsSpanM() / 1000.0d)), Toast.LENGTH_LONG).show();
         }
         if (used.has()) {
             android.util.Log.i("LedaoTester", "[规划] 上一场跑掉的线：" + used.brief()
-                    + " · 签章 " + used.sig + " —— 这一场必须换点、换线");
+                    + " · 签章 " + used.sig + " —— 本场同点/同线也允许（v5.0.31 不拦截）");
         }
         refresh();
     }
@@ -151,14 +153,12 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         return lp;
     }
 
-    private static GradientDrawable card(int fill, int stroke, int radiusDp, float density) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(fill);
-        g.setCornerRadius(radiusDp * density);
+    /** 手绘风：原来是一块 GradientDrawable 圆角；有描边的是纸卡，没描边的是贴纸按钮 */
+    private static Drawable card(int fill, int stroke, int radiusDp, float density) {
         if (stroke != 0) {
-            g.setStroke(dp2(1.4f, density), stroke);
+            return Sketch.card(density, fill, Sketch.INK, Math.max(radiusDp, 16f));
         }
-        return g;
+        return Sketch.button(density, fill, Sketch.INK, Math.max(radiusDp, 12f));
     }
 
     private static int dp2(float f, float density) {
@@ -170,11 +170,10 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(6), dp(7), dp(6), dp(7));
-        bar.setBackground(card(Color.WHITE, Color.parseColor("#D8E2D9"), 14, d));
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        bar.setBackground(Sketch.card(d, Mbe.WHITE, Mbe.INK, 20f));
 
-        Button back = flatBtn("←");
-        back.setTextSize(17.0f);
+        Button back = Mbe.iconButton(this, "back", Mbe.WHITE);
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -182,60 +181,48 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
                 finish();
             }
         });
-        bar.addView(back, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        bar.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
         mid.setPadding(dp(6), 0, dp(4), 0);
         TextView t = new TextView(this);
         t.setText("规划路线 · 只跑这条");
-        t.setTextSize(14.0f);
-        t.setTextColor(Color.parseColor("#1F2A24"));
+        t.setTextSize(14.5f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(Mbe.INK);
         TextView s = new TextView(this);
         this.tvSub = s;
         s.setText(campus.has() ? campus.describe() : campus.source);
         s.setTextSize(9.5f);
-        s.setTextColor(Color.parseColor("#77857C"));
+        s.setTextColor(Mbe.INK2);
         s.setMaxLines(3);
         mid.addView(t);
         mid.addView(s);
         bar.addView(mid, new LinearLayout.LayoutParams(0, -2, 1.0f));
 
-        Button reroll = new Button(this);
-        reroll.setText("🎯 换点");
-        reroll.setTextSize(12.5f);
-        reroll.setTextColor(Color.parseColor("#B23C17"));
-        reroll.setAllCaps(false);
-        reroll.setPadding(dp(8), 0, dp(8), 0);
-        reroll.setBackground(card(Color.parseColor("#FDE9E2"), 0, 12, d));
-        reroll.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                rollMust(true);
-                refresh();
-                Toast.makeText(RouteSketchActivity.this,
-                        pair.length == 0 ? "本校区没有点表可换" : "换好了：本场必过 " + briefPair(),
-                        Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, dp(38));
-        rlp.setMargins(0, 0, dp(6), 0);
-        bar.addView(reroll, rlp);
-
         btnDone = new Button(this);
-        btnDone.setText("✓ 完成");
+        btnDone.setText("完成");
         btnDone.setTextSize(13.5f);
-        btnDone.setTextColor(Color.WHITE);
+        btnDone.setTypeface(Typeface.DEFAULT_BOLD);
+        btnDone.setTextColor(Mbe.INK);
         btnDone.setAllCaps(false);
-        btnDone.setPadding(dp(12), 0, dp(12), 0);
-        btnDone.setBackground(card(Color.parseColor("#2E9E62"), 0, 12, d));
+        btnDone.setPadding(dp(14), 0, dp(14), 0);
+        btnDone.setMinWidth(0);
+        btnDone.setMinimumWidth(0);
+        btnDone.setBackground(Mbe.buttonBg(this, Mbe.TEAL, 14f));
+        try {
+            btnDone.setStateListAnimator(null);
+        } catch (Throwable ignoredDone) {
+        }
+        Sketch.press(btnDone);
         btnDone.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finishSketch();
             }
         });
-        bar.addView(btnDone, new LinearLayout.LayoutParams(-2, dp(38)));
+        bar.addView(btnDone, new LinearLayout.LayoutParams(-2, dp(42)));
         return bar;
     }
 
@@ -243,12 +230,12 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         float d = getResources().getDisplayMetrics().density;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(9), dp(8), dp(9), dp(9));
-        box.setBackground(card(Color.WHITE, Color.parseColor("#D8E2D9"), 16, d));
+        box.setPadding(dp(12), dp(10), dp(12), dp(11));
+        box.setBackground(Sketch.card(d, Mbe.WHITE, Mbe.INK, 20f));
 
         tvInfo = new TextView(this);
         tvInfo.setTextSize(10.5f);
-        tvInfo.setTextColor(Color.parseColor("#3D4A41"));
+        tvInfo.setTextColor(Mbe.INK);
         tvInfo.setLineSpacing(dp(1), 1.0f);
         box.addView(tvInfo);
 
@@ -258,7 +245,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         rlp.setMargins(0, dp(7), 0, 0);
         box.addView(row, rlp);
 
-        btnUndo = pill("↶ 回退", Color.parseColor("#EEF3EE"), Color.parseColor("#2C3A31"));
+        btnUndo = pill("回退", Mbe.CREAM, Mbe.INK);
         btnUndo.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -268,7 +255,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         });
         row.addView(btnUndo, weight());
 
-        Button clr = pill("✕ 重画", Color.parseColor("#FBE9E7"), Color.parseColor("#B23C17"));
+        Button clr = pill("重画", Mbe.RED_SOFT, Mbe.RED_DARK);
         clr.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -278,7 +265,8 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         });
         row.addView(clr, weight());
 
-        btnRefresh = pill("🔄 刷新点", Color.parseColor("#E3F2FD"), Color.parseColor("#0D47A1"));
+        btnRefresh = pill("刷新点", Mbe.TEAL_SOFT, Mbe.TEAL_DARK);
+        Mbe.icon(btnRefresh, "refresh", 14f);
         btnRefresh.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -287,7 +275,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         });
         row.addView(btnRefresh, weight());
 
-        Button legend = pill("ℹ 图例", Color.parseColor("#E8F5E9"), Color.parseColor("#1B5E20"));
+        Button legend = pill("图例", Mbe.ORANGE_SOFT, Mbe.ORANGE_DARK);
         legend.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -298,8 +286,8 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
         TextView tip = new TextView(this);
         tip.setTextSize(9.5f);
-        tip.setTextColor(Color.parseColor("#8C9A91"));
-        tip.setText("单指划线 · 两指缩放平移 · 只有橙红「必过」那几个点算数（踩到变绿 ✓ + 名字，25 m 内）· 其余点静默 · 点表不对或想换一组点就点「🔄 刷新点」（拉最新点表 + 按本校要求重新随机）");
+        tip.setTextColor(Mbe.INK2);
+        tip.setText("单指划线 · 两指缩放平移 · 只有橙红「必过」那几个点算数（踩到变绿 ✓ + 名字，25 m 内）· 其余点静默 · 点表不对或想换一组点就点「刷新点」（拉最新点表 + 按本校要求重新随机）");
         tip.setPadding(0, dp(6), 0, 0);
         box.addView(tip);
         return box;
@@ -316,14 +304,20 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         Button b = new Button(this);
         b.setText(text);
         b.setTextSize(12.0f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(ink);
         b.setAllCaps(false);
-        b.setPadding(dp(6), 0, dp(6), 0);
-        b.setBackground(card(fill, 0, 12, d));
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
+        b.setPadding(dp(4), dp(4), dp(4), dp(5));
+        b.setBackground(Sketch.button(d, fill, Mbe.INK, 14f));
+        b.setMinHeight(dp(38));
+        b.setMinimumHeight(dp(38));
         b.setMinWidth(0);
         b.setMinimumWidth(0);
+        try {
+            b.setStateListAnimator(null);
+        } catch (Throwable ignoredPill) {
+        }
+        Sketch.press(b);
         return b;
     }
 
@@ -347,15 +341,32 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         sb.append("· 亮绿 + ✓ = 这条线踩到了（25 m 内），跑起来必过\n");
         sb.append("· 灰褐小点 = 本场没选中的点 —— 路过也不算，不会变亮（静默）；所有没选中的点长得一样，不分「上一场用过」\n");
         sb.append("· 蓝「起」红「终」= 这条线的起点和终点\n");
-        sb.append("· 换点：右上角「🎯 换点」重抽一组必过点\n");
-        sb.append("· 刷新点：底部「🔄 刷新点」= 先向服务端要一次最新点表，再按本校要求（几个就是几个）重新随机一组必过点；拉不到网也会按本地点表重抽\n");
-        sb.append("· 一场一废：跑成功一次，这条线和这组必过点就作废，下次必须重画");
+        sb.append("· 刷新点：底部「刷新点」= 先向服务端要一次最新点表，再按本校要求（几个就是几个）重新随机一组必过点；拉不到网也会按本地点表重抽\n");
+        sb.append("· 一场跑完：跑成功一次后路线存档会清空，下一场要重新画；同点/同线可以（点少、场地小的学校也适用），抽点只是优先避开上一场用过的点");
         try {
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("怎么算「合法」")
-                    .setMessage(sb.toString())
-                    .setPositiveButton("知道了", null)
-                    .show();
+            LinearLayout card = Mbe.dialogCard(this);
+            TextView title = UiKit.label(this, "怎么算「合法」", 18.0f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(Mbe.INK);
+            card.addView(title);
+            TextView body = UiKit.label(this, sb.toString(), 12.5f);
+            body.setTextColor(Mbe.INK);
+            body.setLineSpacing(dp(3), 1.12f);
+            body.setPadding(0, dp(6), 0, dp(4));
+            ScrollView sv = new ScrollView(this);
+            sv.setFillViewport(false);
+            sv.addView(body, new ScrollView.LayoutParams(-1, -2));
+            card.addView(sv, new LinearLayout.LayoutParams(-1, Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.52d), dp(360))));
+            final android.app.AlertDialog[] h = new android.app.AlertDialog[1];
+            card.addView(Mbe.dialogBtn(this, "知道了", Mbe.TEAL, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (h[0] != null) {
+                        h[0].dismiss();
+                    }
+                }
+            }));
+            h[0] = Mbe.showCardDialog(this, card);
         } catch (Throwable th) {
             Toast.makeText(this, "灰褐小点=本场没选中 · 亮绿✓=踩到了 · 橙红「必过」=这场要踩的", Toast.LENGTH_LONG).show();
         }
@@ -371,7 +382,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         Toast.makeText(this, "还没有跑区数据 —— 先回主界面点「提取令牌」", Toast.LENGTH_SHORT).show();
     }
 
-    /** 把画的那条线过一遍：buildStrict（不改形）+ 六条口径，结论写进 pair / blockWhy */
+    /** 把画的那条线过一遍：buildStrict（不改形）+ 各项口径，结论写进 pair / blockWhy */
     private void refresh() {
         if (tvInfo == null) {
             return;
@@ -394,7 +405,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         sb.append(String.format(Locale.US, "\n· 本场必过 %d 个（%s）· 已踩到 %d 个",
                 Integer.valueOf(pair.length), rule == null ? "按 2" : rule.mustWhy(), Integer.valueOf(hit)));
         if (pair.length == 0) {
-            blockWhy = "本校区没选到必过点 —— 先点「🔄 刷新点」把点表拉回来";
+            blockWhy = "本校区没选到必过点 —— 先点「刷新点」把点表拉回来";
         } else {
             StringBuilder ms = new StringBuilder();
             for (int i = 0; i < pair.length; i++) {
@@ -425,10 +436,11 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
             }
         }
 
-        /* 3) 换点：本场这组不能跟上一场一样 */
-        if (blockWhy.length() == 0 && pair.length > 0 && used.has()) {
+        /* 3) 上一场用过的点：只做提示，不再拦截（v5.0.31：点少的学校允许同一组） */
+        if (pair.length > 0 && used.has()) {
             if (RouteUsed.samePair(pair, used.cp)) {
-                blockWhy = "本场选的必过点和上一场一模一样 —— 点右上角「🎯 换点」换一组";
+                sb.append(String.format(Locale.US, "\n· 上一场用的是 %s，本场同组（允许）",
+                        used.brief()));
             } else {
                 int changed = 0;
                 for (int i = 0; i < used.cp.length; i++) {
@@ -442,16 +454,13 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
             }
         }
 
-        /* 4) 线形：跟上一场那条不能是同一场 */
-        if (used.has() && blockWhy.length() == 0 && !st.pts.isEmpty()) {
+        /* 4) 与上一场线形：只做提示，不再拦截（v5.0.31：场地小的学校允许同一条线） */
+        if (used.has() && !st.pts.isEmpty()) {
             double avg = RouteUsed.avgDistM(used, st.pts);
             double dLen = Math.abs(st.length - used.km * 1000.0d);
             boolean sameLine = avg < RouteUsed.SAME_LINE_M && dLen < RouteUsed.SAME_LEN_M;
             sb.append(String.format(Locale.US, "\n· 与上一场这条：平均相距 %.1f m · 长度差 %.0f m%s",
-                    Double.valueOf(avg), Double.valueOf(dLen), sameLine ? "（等于重跑同一条，不行）" : " ✓"));
-            if (sameLine) {
-                blockWhy = "这条线跟上一场几乎一模一样（平均相距不到 3 m）—— 换个走法，或者把线往旁边挪十几米";
-            }
+                    Double.valueOf(avg), Double.valueOf(dLen), sameLine ? "（与上一场相同，允许）" : " ✓"));
         }
 
         /* 5) 必过点离起点不能太远（引擎选点守卫：第 2 近的 >2 km 直接作废） */
@@ -468,7 +477,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
                 }
             }
             if (far > 2000.0d) {
-                blockWhy = String.format(Locale.US, "#%d 离起点 %.0f m（超过 2 km）—— 起跑点挪近一点，或者「🎯 换点」",
+                blockWhy = String.format(Locale.US, "#%d 离起点 %.0f m（超过 2 km）—— 起跑点挪近一点，或者点「刷新点」换一组",
                         Integer.valueOf(farIdx + 1), Double.valueOf(far));
             } else {
                 sb.append(String.format(Locale.US, "\n· 必过点离起点最远 %.0f m（2 km 内）✓", Double.valueOf(far)));
@@ -609,13 +618,21 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         if (rule == null) {
             return;
         }
+        /* ★ v5.0.27：多时段学校按「现在」选段，规划里程跟着当前生效时段走 */
+        try {
+            SchoolRule.Win nw = rule.wins.isEmpty() ? null : rule.pickWindow(System.currentTimeMillis());
+            if (nw != null) {
+                rule.applyWin(nw);
+            }
+        } catch (Throwable ignored) {
+        }
         double mn = rule.minKm > 0.0d ? rule.minKm : 2.0d;
         double mx = rule.maxKm > 0.0d ? rule.maxKm : 10.0d;
-        if (mn < 1.0d || mn > 10.0d) {
+        if (mn < 0.3d) {
             mn = 2.0d;
         }
         if (mx < mn) {
-            mx = 10.0d;
+            mx = Math.max(mn, 10.0d);
         }
         minKm = mn;
         maxKm = mx;
@@ -624,7 +641,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
     /**
      * 进场就把本场必过点选好：
      *   1) 存档里已经把这一场选好且个数没变 → 沿用（退出再进来不会自己换）；
-     *   2) 否则按规则重抽，**优先避开上一场报过的那几个**（一场一换）。
+     *   2) 否则按规则重抽，**优先避开上一场报过的那几个**（点少时允许相同，v5.0.31 起不拦截）。
      */
     private void pickMust(int[] saved) {
         List<double[]> all = view.checkpoints();
@@ -642,7 +659,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         rollMust(true);
     }
 
-    /** 按本校规则重抽一组必过点（「🎯 换点」、存档作废、「🔄 刷新点」都走这里） */
+    /** 按本校规则重抽一组必过点（存档作废、「🔄 刷新点」都走这里） */
     private void rollMust(boolean persist) {
         List<double[]> all = view.checkpoints();
         int n = all == null ? 0 : all.size();
@@ -665,7 +682,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
     /**
      * 从本校点表里随机抽 need 个必过点 —— 要随机，但一组点得「连得起来」：
-     *   1) 先在**没被上一场用过**的点里随机挑一个锚（一场一换，F4-4）；
+     *   1) 先在**没被上一场用过**的点里随机挑一个锚（优先避开上一场；点少时允许相同）；
      *   2) 剩下的从**离锚最近的一小撮**里随机取（窗口 = need-1 + 3 个），
      *      于是一组点总落在同一片地上，画一条线走过去就能全踩到；
      *      纯均匀随机在点表有几十个点、或者学校有多个校区时很容易抽出一东一西，
@@ -692,11 +709,14 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
            不然报上去的 point_ids 混了跑区，服务端会判「非法请求4」。
            本跑区的点不够 need 个、或者判不出归属时，候选就是全部点。 */
         int[] pool = rule == null ? null : rule.zonePts();
-        if (pool == null || pool.length < need) {
+        if (pool == null || pool.length == 0) {
             pool = new int[n];
             for (int i = 0; i < n; i++) {
                 pool[i] = i;
             }
+        } else if (pool.length < need) {
+            /* ★ v5.0.27：本区点不够就只在本区点里抽（不混别条跑区的点），个数随本区点数截断 */
+            need = pool.length;
         }
         ArrayList<Integer> free = new ArrayList<Integer>();
         ArrayList<Integer> old = new ArrayList<Integer>();
@@ -708,7 +728,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
                 free.add(Integer.valueOf(i));
             }
         }
-        /* 1) 锚：优先在「这一场还没用过」的点里挑 → 一场一换 */
+        /* 1) 锚：优先在「这一场还没用过」的点里挑（点少时允许与上一场相同） */
         ArrayList<Integer> from = free.isEmpty() ? old : free;
         int anchor = from.get(rnd.nextInt(from.size())).intValue();
         ArrayList<Integer> pick = new ArrayList<Integer>();
@@ -756,9 +776,10 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
                 pick.add(idx);
             }
         }
-        for (int i = 0; i < n && pick.size() < need; i++) {
-            if (!pick.contains(Integer.valueOf(i))) {
-                pick.add(Integer.valueOf(i));
+        for (int i = 0; i < pool.length && pick.size() < need; i++) {
+            Integer idx = Integer.valueOf(pool[i]);
+            if (!pick.contains(idx)) {
+                pick.add(idx);
             }
         }
         int[] arr = new int[pick.size()];
@@ -834,7 +855,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         }
         String ident = AppPrefs.sp(this).getString("ident", "");
         if (ident == null || ident.trim().length() == 0) {
-            Toast.makeText(this, "还没有身份 —— 先回主界面点「📲 提取令牌」", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "还没有身份 —— 先回主界面点「提取令牌」", Toast.LENGTH_LONG).show();
             return;
         }
         refreshing = true;

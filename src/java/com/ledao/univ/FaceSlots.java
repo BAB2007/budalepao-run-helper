@@ -29,7 +29,7 @@ public final class FaceSlots {
         public final String key;    // pre / mid1 / mid2 / post
         public final String name;   // 跑前 / 跑中·第1次 / 跑后
         public final String hint;   // 时机说明（用户看的）
-        /** 本版引擎真的会发这一次吗（跑前、跑中第1次会发；跑后 / 第2次起引擎没有对应请求） */
+        /** 本版引擎真的会发这一次吗（v5.0.28 起全部槽位都会发） */
         public final boolean engine;
 
         Slot(String key, String name, String hint, boolean engine) {
@@ -83,6 +83,10 @@ public final class FaceSlots {
         if (r == null || !r.faceKnown() || !r.faceRegistered()) {
             return out;
         }
+        /* ★ v5.0.29：face_verify_type=2 走支付宝小程序核验，不用本地照片槽 */
+        if (r.faceAlipay()) {
+            return out;
+        }
         if (r.faceStart) {
             out.add(new Slot(PRE, "跑前", "起跑那一下核验（点「开始跑步」就验）", true));
         }
@@ -90,23 +94,28 @@ public final class FaceSlots {
             int n = Math.max(1, r.middleNum);
             for (int k = 1; k <= n; k++) {
                 StringBuilder hint = new StringBuilder();
-                hint.append("跑到 ≥").append(r.middleDistance > 0 ? r.middleDistance : 500).append(" m 之后第 ").append(k).append(" 次");
+                if (n == 1) {
+                    hint.append("跑到 ≥").append(r.middleDistance > 0 ? r.middleDistance : 500).append(" m 后随机点核验（type=2）");
+                } else {
+                    hint.append("全程第 ").append(k).append("/").append(n).append(" 次途中核验（type=2，规则区间内现抽点位）");
+                    if (k == 1) hint.append("，下界 ≥").append(r.middleDistance > 0 ? r.middleDistance : 500).append(" m");
+                }
                 if (r.timeoutSec > 0) {
                     hint.append("，超时 ").append(r.timeoutSec).append(" s");
                 }
                 if (r.vibrationNum > 0 && r.vibrationInterval > 0) {
                     hint.append("，每 ").append(r.vibrationInterval).append(" s 震 ").append(r.vibrationNum).append(" 下催你");
                 }
-                out.add(new Slot("mid" + k, "跑中·第" + k + "次", hint.toString(), k == 1));
+                out.add(new Slot("mid" + k, "跑中·第" + k + "次", hint.toString(), true));
             }
         }
         if (r.faceStop) {
-            out.add(new Slot(POST, "跑后", "结束跑步那一下核验", false));
+            out.add(new Slot(POST, "跑后", "结束跑步那一下核验（type=1，带链上上一枚 run_face_verify_id）", true));
         }
         return out;
     }
 
-    /** 引擎这一场真正会发的次数（跑前 + 跑中第1次；跑后 / 第2次起引擎没有对应请求） */
+    /** 引擎这一场真正会发的次数（v5.0.28 起：跑前 + 跑中×N + 跑后全部会发） */
     public static int engineCount(List<Slot> slots) {
         int n = 0;
         for (int i = 0; slots != null && i < slots.size(); i++) {

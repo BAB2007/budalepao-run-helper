@@ -1,10 +1,10 @@
 package com.ledao.univ;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
 import android.graphics.Typeface;
-import android.view.ViewGroup;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -19,52 +19,50 @@ public final class PacketTable {
     private PacketTable() {
     }
 
-    private static TextView cell(Activity activity, String str, int i, int i2, boolean z, boolean z2) {
+    private static TextView cell(Activity activity, String str, int color, int gravity, boolean bold) {
         TextView label = UiKit.label(activity, str, 10.5f);
-        if (!z2) {
-            i = Q.mix(i, Q.INK2, 0.45f);
-        }
-        label.setTextColor(i);
-        if (z) {
+        label.setTextColor(color);
+        if (bold) {
             label.setTypeface(Typeface.DEFAULT_BOLD);
         }
-        label.setGravity(i2);
+        label.setGravity(gravity);
         label.setLineSpacing(Q.dp(activity, 1), 1.0f);
-        label.setPadding(Q.dp(activity, 5), Q.dp(activity, 4), Q.dp(activity, 5), Q.dp(activity, 4));
+        label.setPadding(Q.dp(activity, 5), Q.dp(activity, 5), Q.dp(activity, 5), Q.dp(activity, 5));
         return label;
     }
 
-    private static LinearLayout.LayoutParams cellLp(Activity activity, int i) {
+    private static LinearLayout.LayoutParams cellLp(Activity a, int i) {
         return new LinearLayout.LayoutParams(0, -2, W[i]);
     }
 
-    private static LinearLayout dataRow(Activity activity, String[] strArr, boolean z) {
-        LinearLayout row = UiKit.row(activity);
-        row.setBackgroundColor(z ? Q.mix(-1, Q.PANEL2, 0.45f) : -1);
-        int i = 0;
-        while (i < strArr.length) {
-            Activity activity2 = activity;
-            row.addView(cell(activity2, strArr[i], Q.INK, i == 0 ? 8388611 : 1, false, i == 0), cellLp(activity2, i));
-            i++;
-            activity = activity2;
+    private static LinearLayout headRow(Activity activity) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Sketch.flat(activity, Mbe.TEAL_SOFT, Mbe.INK, 12f));
+        for (int i = 0; i < HEAD.length; i++) {
+            row.addView(cell(activity, HEAD[i], Mbe.INK,
+                    Gravity.CENTER_VERTICAL | (i == 0 ? Gravity.START : Gravity.CENTER), true), cellLp(activity, i));
         }
         return row;
     }
 
-    private static LinearLayout headRow(Activity activity) {
-        LinearLayout row = UiKit.row(activity);
-        int i = 0;
-        row.setBackground(Q.roundRect(activity, Q.PANEL2, 0, 8));
-        while (true) {
-            String[] strArr = HEAD;
-            if (i >= strArr.length) {
-                return row;
-            }
-            Activity activity2 = activity;
-            row.addView(cell(activity2, strArr[i], Q.INK, 8388611, true, true), cellLp(activity2, i));
-            i++;
-            activity = activity2;
+    private static LinearLayout dataRow(Activity activity, String[] strArr, boolean zebra) {
+        LinearLayout wrap = new LinearLayout(activity);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundColor(zebra ? 0xFFFFF6E6 : Mbe.WHITE);
+        for (int i = 0; i < strArr.length && i < W.length; i++) {
+            row.addView(cell(activity, strArr[i], i == 0 ? Mbe.INK : Mbe.INK2,
+                    Gravity.CENTER_VERTICAL | (i == 0 ? Gravity.START : Gravity.CENTER), i == 0), cellLp(activity, i));
         }
+        wrap.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        View line = new View(activity);
+        line.setBackgroundColor(Sketch.alpha(Mbe.INK, 0.10f));
+        wrap.addView(line, new LinearLayout.LayoutParams(-1, Math.max(1, Q.dp(activity, 1))));
+        return wrap;
     }
 
     private static String join(String[] strArr) {
@@ -78,71 +76,93 @@ public final class PacketTable {
         return sb.toString();
     }
 
-    static /* synthetic */ void lambda$show$0(LinearLayout linearLayout, int i, ScrollView scrollView) {
-        ViewGroup.LayoutParams layoutParams;
-        try {
-            int height = linearLayout.getHeight();
-            if (height <= 0 || height >= i || (layoutParams = scrollView.getLayoutParams()) == null || layoutParams.height == height) {
-                return;
-            }
-            layoutParams.height = height;
-            scrollView.setLayoutParams(layoutParams);
-        } catch (Throwable unused) {
-        }
-    }
-
     private static TextView partRow(Activity activity, String str) {
-        TextView label = UiKit.label(activity, str, 10.5f);
+        TextView label = new TextView(activity);
+        label.setText("  " + str);
+        label.setTextSize(11.0f);
         label.setTypeface(Typeface.DEFAULT_BOLD);
-        label.setTextColor(Q.INK);
-        label.setBackground(Q.roundRect(activity, Q.mix(-1, Q.MINT, 0.3f), 0, 7));
-        label.setPadding(Q.dp(activity, 8), Q.dp(activity, 4), Q.dp(activity, 8), Q.dp(activity, 4));
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
-        layoutParams.topMargin = Q.dp(activity, 6);
+        label.setTextColor(Mbe.INK);
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        label.setBackground(Sketch.flat(activity, Mbe.ORANGE_SOFT, Mbe.INK, 999f));
+        label.setPadding(Q.dp(activity, 10), Q.dp(activity, 5), Q.dp(activity, 10), Q.dp(activity, 6));
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-2, -2);
+        layoutParams.topMargin = Q.dp(activity, 8);
+        layoutParams.bottomMargin = Q.dp(activity, 6);
         label.setLayoutParams(layoutParams);
         return label;
     }
 
-    public static void show(Activity activity) {
-        if (activity == null) {
+    public static void show(final Activity activity) {
+        if (activity == null || activity.isFinishing()) {
             return;
         }
         try {
-            final LinearLayout col = UiKit.col(activity);
-            col.setPadding(Q.dp(activity, 10), Q.dp(activity, 2), Q.dp(activity, 10), Q.dp(activity, 4));
-            TextView label = UiKit.label(activity, "一场跑步，两边各自发了哪些数据 · 同一行对着看", 11.0f);
-            label.setTextColor(Q.INK2);
-            label.setPadding(0, 0, 0, Q.dp(activity, 6));
-            col.addView(label);
-            LinearLayout col2 = UiKit.col(activity);
-            col2.addView(headRow(activity));
-            boolean z = false;
+            final LinearLayout card = Mbe.dialogCard(activity);
+
+            LinearLayout head = new LinearLayout(activity);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            ImageView ic = new ImageView(activity);
+            ic.setImageDrawable(new MbeIcon(activity, "table", 24f));
+            head.addView(ic, new LinearLayout.LayoutParams(Q.dp(activity, 28), Q.dp(activity, 28)));
+            TextView title = UiKit.label(activity, "数据发送对照表", 18.0f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(Mbe.INK);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1.0f);
+            tlp.leftMargin = Q.dp(activity, 9);
+            head.addView(title, tlp);
+            head.addView(Mbe.chip(activity, "同一行对着看", Mbe.TEAL_SOFT, Mbe.TEAL_DARK));
+            card.addView(head);
+
+            final ScrollView sv = new ScrollView(activity);
+            sv.setFillViewport(false);
+            LinearLayout body = new LinearLayout(activity);
+            body.setOrientation(LinearLayout.VERTICAL);
+            TextView desc = UiKit.label(activity, "一场跑步，两边各自发了哪些数据 · 同一行对着看", 11.0f);
+            desc.setTextColor(Mbe.INK2);
+            desc.setPadding(0, Q.dp(activity, 4), 0, Q.dp(activity, 8));
+            body.addView(desc);
+
+            LinearLayout table = new LinearLayout(activity);
+            table.setOrientation(LinearLayout.VERTICAL);
+            table.setBackground(Sketch.flat(activity, Mbe.WHITE, Mbe.INK, 16f));
+            table.setPadding(Q.dp(activity, 7), Q.dp(activity, 7), Q.dp(activity, 7), Q.dp(activity, 7));
+            table.addView(headRow(activity), new LinearLayout.LayoutParams(-1, -2));
+            boolean zebra = false;
             for (String[] strArr : ROWS) {
                 if (strArr.length == 1) {
-                    col2.addView(partRow(activity, strArr[0]));
-                    z = false;
+                    table.addView(partRow(activity, strArr[0]), new LinearLayout.LayoutParams(-1, -2));
+                    zebra = false;
                 } else {
-                    col2.addView(dataRow(activity, strArr, z));
-                    z = !z;
+                    table.addView(dataRow(activity, strArr, zebra), new LinearLayout.LayoutParams(-1, -2));
+                    zebra = !zebra;
                 }
             }
-            col.addView(col2);
-            TextView label2 = UiKit.label(activity, join(NOTES), 10.5f);
-            label2.setTextColor(Q.INK2);
-            label2.setLineSpacing(Q.dp(activity, 2), 1.0f);
-            label2.setPadding(0, Q.dp(activity, 9), 0, 0);
-            col.addView(label2);
-            final ScrollView scrollView = new ScrollView(activity);
-            scrollView.addView(col);
-            final int i = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.7f);
-            scrollView.setLayoutParams(new LinearLayout.LayoutParams(-1, i));
-            AlertDialog create = new AlertDialog.Builder(activity).setTitle("📦 数据发送对照表").setView(scrollView).setPositiveButton("知道了", (DialogInterface.OnClickListener) null).create();
-            create.show();
-            Q.style(activity, create);
-            col.post(new Runnable() { // from class: com.ledao.univ.PacketTable$$ExternalSyntheticLambda0
-                @Override // java.lang.Runnable
-                public final void run() {
-                    PacketTable.lambda$show$0(col, i, scrollView);
+            body.addView(table, new LinearLayout.LayoutParams(-1, -2));
+
+            TextView notes = UiKit.label(activity, join(NOTES), 10.5f);
+            notes.setTextColor(Mbe.INK2);
+            notes.setLineSpacing(Q.dp(activity, 2), 1.08f);
+            notes.setPadding(0, Q.dp(activity, 9), 0, Q.dp(activity, 4));
+            body.addView(notes);
+            sv.addView(body, new ScrollView.LayoutParams(-1, -2));
+            int maxH = Math.min((int) (activity.getResources().getDisplayMetrics().heightPixels * 0.62d), Q.dp(activity, 470));
+            card.addView(sv, new LinearLayout.LayoutParams(-1, maxH));
+
+            final android.app.AlertDialog[] holder = new android.app.AlertDialog[1];
+            card.addView(Mbe.dialogBtn(activity, "知道了", Mbe.TEAL, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }
+            }));
+            holder[0] = Mbe.showCardDialog(activity, card);
+            sv.post(new Runnable() {
+                @Override
+                public void run() {
+                    sv.scrollTo(0, 0);
                 }
             });
         } catch (Throwable th) {

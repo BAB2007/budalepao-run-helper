@@ -80,25 +80,21 @@ public final class Alerts {
         try {
             try {
                 float f = activity.getResources().getDisplayMetrics().density;
-                int bg = AppPrefs.bg(activity);
-                int fg2 = AppPrefs.fg(activity);
-                int accent = AppPrefs.accent(activity);
-                int card = (AppPrefs.card(bg) & 16777215) | (-16777216);
-                boolean z = ((((double) Color.red(bg)) * 0.299d) + (((double) Color.green(bg)) * 0.587d)) + (((double) Color.blue(bg)) * 0.114d) <= 150.0d;
+                int fg2 = Mbe.INK;
+                int accent = Mbe.TEAL;
+                boolean z = false;
                 LinearLayout linearLayout = new LinearLayout(activity);
                 linearLayout.setOrientation(1);
-                GradientDrawable gradientDrawable = new GradientDrawable();
-                gradientDrawable.setColor(card);
                 float f2 = f * 14.0f;
-                gradientDrawable.setCornerRadius(f2);
-                linearLayout.setBackground(gradientDrawable);
+                linearLayout.setBackground(Mbe.box(activity, Mbe.WHITE, 22f));
                 int i = (int) (16.0f * f);
                 int i2 = (int) (10.0f * f);
                 linearLayout.setPadding(i, (int) f2, i, i2);
                 TextView textView = new TextView(activity);
                 textView.setText("⚠  " + (str == null ? "出错了" : str));
                 textView.setTextSize(17.0f);
-                textView.setTextColor(-5242848);
+                textView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                textView.setTextColor(Mbe.RED_DARK);
                 linearLayout.addView(textView);
                 ScrollView scrollView = new ScrollView(activity);
                 LinearLayout linearLayout2 = new LinearLayout(activity);
@@ -122,11 +118,7 @@ public final class Alerts {
                 textView3.setTextColor(fg2);
                 textView3.setLineSpacing(f4, 1.15f);
                 textView3.setPadding(i2, i3, i2, i3);
-                GradientDrawable gradientDrawable2 = new GradientDrawable();
-                gradientDrawable2.setColor(z2 ? 858693227 : 521894475);
-                gradientDrawable2.setStroke((int) Math.max(1.0f, f), z2 ? 1429118571 : 857438795);
-                gradientDrawable2.setCornerRadius(f3);
-                textView3.setBackground(gradientDrawable2);
+                textView3.setBackground(Sketch.flat(activity, Mbe.CREAM, Mbe.INK, 14f));
                 linearLayout2.addView(textView3);
                 scrollView.addView(linearLayout2);
                 linearLayout.addView(scrollView, new LinearLayout.LayoutParams(-1, Math.min((int) (activity.getResources().getDisplayMetrics().heightPixels * 0.5d), (int) (380.0f * f))));
@@ -138,17 +130,16 @@ public final class Alerts {
                 button.setText("知道了");
                 button.setTextSize(14.0f);
                 button.setAllCaps(false);
+                button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 button.setTextColor(fg2);
                 button.setMinWidth(0);
                 button.setMinimumWidth(0);
                 button.setMinHeight(0);
                 button.setMinimumHeight(0);
-                GradientDrawable gradientDrawable3 = new GradientDrawable();
-                gradientDrawable3.setColor(z2 ? 587202559 : 335544320);
-                gradientDrawable3.setStroke((int) Math.max(1.0f, f), z2 ? 1157627903 : 570425344);
                 float f5 = 9.0f * f;
-                gradientDrawable3.setCornerRadius(f5);
-                button.setBackground(gradientDrawable3);
+                button.setBackground(Mbe.buttonBg(activity, Mbe.CREAM, 12f));
+                Sketch.font(button);
+                Sketch.press(button);
                 button.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.Alerts$$ExternalSyntheticLambda5
                     @Override // android.view.View.OnClickListener
                     public final void onClick(View view) {
@@ -169,10 +160,11 @@ public final class Alerts {
                     button2.setMinimumWidth(0);
                     button2.setMinHeight(0);
                     button2.setMinimumHeight(0);
-                    GradientDrawable gradientDrawable4 = new GradientDrawable();
-                    gradientDrawable4.setColor(accent);
-                    gradientDrawable4.setCornerRadius(f5);
-                    button2.setBackground(gradientDrawable4);
+                    button2.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    button2.setBackground(Mbe.buttonBg(activity, accent, 12f));
+                    button2.setTextColor(Mbe.INK);
+                    Sketch.font(button2);
+                    Sketch.press(button2);
                     button2.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.Alerts$$ExternalSyntheticLambda6
                         @Override // android.view.View.OnClickListener
                         public final void onClick(View view) {
@@ -184,6 +176,7 @@ public final class Alerts {
                     linearLayout3.addView(button2, layoutParams2);
                 }
                 linearLayout.addView(linearLayout3);
+                Sketch.applyFonts(linearLayout);
                 AlertDialog create = new AlertDialog.Builder(activity).setView(linearLayout).create();
                 alertDialogArr[0] = create;
                 if (create.getWindow() != null) {
@@ -225,10 +218,8 @@ public final class Alerts {
             float f2 = 14.0f * f;
             int i2 = (int) f2;
             textView.setPadding(i, i2, i, i2);
-            GradientDrawable gradientDrawable = new GradientDrawable();
-            gradientDrawable.setColor(z ? -424673248 : -434406837);
-            gradientDrawable.setCornerRadius(f2);
-            textView.setBackground(gradientDrawable);
+            textView.setBackground(Sketch.card(context, z ? -424673248 : -434406837, Sketch.alpha(0xFFFFFFFF, 0.55f), 14f));
+            Sketch.font(textView);
             FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(-2, -2);
             layoutParams.gravity = 17;
             int i3 = (int) (f * 28.0f);
@@ -326,10 +317,8 @@ public final class Alerts {
                 beacons.put(str, textView);
             }
             textView.setText(str2);
-            GradientDrawable gradientDrawable = new GradientDrawable();
-            gradientDrawable.setColor(z ? -424673248 : -434406837);
-            gradientDrawable.setCornerRadius(f * 14.0f);
-            textView.setBackground(gradientDrawable);
+            textView.setBackground(Sketch.card(context, z ? -424673248 : -434406837, Sketch.alpha(0xFFFFFFFF, 0.55f), 14f));
+            Sketch.font(textView);
             textView.animate().alpha(1.0f).setDuration(120L).start();
         } catch (Throwable unused2) {
         }

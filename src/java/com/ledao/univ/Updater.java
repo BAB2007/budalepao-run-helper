@@ -7,7 +7,14 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.graphics.Typeface;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
@@ -323,29 +330,29 @@ public final class Updater {
             return;
         }
         /* 失败不再一闪而过的 Toast —— 给三颗键，用户自己选下一步 */
-        String page = (m.page != null && m.page.startsWith("http"))
+        final String page = (m.page != null && m.page.startsWith("http"))
                 ? m.page
                 : (m.urls.isEmpty() ? Cloud.PAGE : m.urls.get(0));
         try {
-            new AlertDialog.Builder(activity)
-                    .setTitle("下载没成功")
-                    .setMessage("原因：" + (err == null || err.trim().length() == 0 ? "未知" : err.trim())
-                            + "\n\n已下的部分会留着，点「重试」接着下，不用从头来。"
-                            + "\n实在下不动就走浏览器：网页里那颗下载链接能续传，比软件里这个下载器皮实。")
-                    .setPositiveButton("重试", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            download(activity, m);
-                        }
-                    })
-                    .setNeutralButton("用浏览器下载", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            openUrl(activity, page);
-                        }
-                    })
-                    .setNegativeButton("关闭", null)
-                    .show();
+            String msg = "原因：" + (err == null || err.trim().length() == 0 ? "未知" : err.trim())
+                    + "\n\n已下的部分会留着，点「重试」接着下，不用从头来。"
+                    + "\n实在下不动就走浏览器：网页里那颗下载链接能续传，比软件里这个下载器皮实。";
+            final AlertDialog[] holder = new AlertDialog[1];
+            LinearLayout card = dialogBase(activity, "refresh", "下载没成功", msg);
+            card.addView(dialogBtn(activity, "重试", Mbe.ORANGE, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    download(activity, m);
+                }
+            }));
+            card.addView(dialogBtn(activity, "用浏览器下载", Mbe.TEAL_SOFT, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    openUrl(activity, page);
+                }
+            }));
+            card.addView(dialogBtn(activity, "关闭", Mbe.GRAY, holder, null));
+            holder[0] = Mbe.showCardDialog(activity, card);
         } catch (Throwable th) {
             Toast.makeText(activity, "下载失败（" + err + "）", 1).show();
         }
@@ -394,9 +401,57 @@ public final class Updater {
         }
     }
 
-    /* ==================== 更新弹窗 ==================== */
+    /* ==================== 更新弹窗（★ v5.0.47 MBE 卡片） ==================== */
 
-    public static void prompt(final Activity activity, final Cloud.M m, int i) {
+    private static int dp(Activity a, int v) {
+        return (int) (v * a.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private static LinearLayout dialogBase(Activity activity, String icon, String title, String message) {
+        LinearLayout card = Mbe.dialogCard(activity);
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView ic = new ImageView(activity);
+        ic.setImageDrawable(new MbeIcon(activity, icon, 24f));
+        head.addView(ic, new LinearLayout.LayoutParams(dp(activity, 28), dp(activity, 28)));
+        TextView tv = UiKit.label(activity, title, 17.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(Mbe.INK);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        tlp.leftMargin = dp(activity, 9);
+        head.addView(tv, tlp);
+        card.addView(head);
+        if (message != null && message.length() > 0) {
+            TextView msg = UiKit.label(activity, message, 12.5f);
+            msg.setTextColor(Mbe.INK);
+            msg.setLineSpacing(dp(activity, 3), 1.12f);
+            msg.setPadding(0, dp(activity, 8), 0, dp(activity, 4));
+            ScrollView sv = new ScrollView(activity);
+            sv.setFillViewport(false);
+            sv.addView(msg, new ScrollView.LayoutParams(-1, -2));
+            int maxH = Math.min((int) (activity.getResources().getDisplayMetrics().heightPixels * 0.46d), dp(activity, 360));
+            card.addView(sv, new LinearLayout.LayoutParams(-1, maxH));
+        }
+        return card;
+    }
+
+    private static View dialogBtn(final Activity activity, String text, int fill,
+                                  final AlertDialog[] holder, final DialogInterface.OnClickListener click) {
+        return Mbe.dialogBtn(activity, text, fill, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (click != null) {
+                    click.onClick(holder[0], -1);
+                }
+                if (holder[0] != null) {
+                    holder[0].dismiss();
+                }
+            }
+        });
+    }
+
+    public static void prompt(final Activity activity, final Cloud.M m, final int i) {
         if (activity == null || activity.isFinishing() || showing || activity.getPackageManager() == null) {
             return;
         }
@@ -418,51 +473,53 @@ public final class Updater {
         if (i == 2) {
             sb.append("\n\n⚠ 这一版低于最低支持版本，不更新会跑不了。");
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
-        String str = m.name;
-        StringBuilder sb2 = i == 2 ? new StringBuilder("必须更新到 v") : new StringBuilder("发现新版本 v");
-        sb2.append(str);
-        AlertDialog.Builder positiveButton = builder.setTitle(sb2.toString()).setMessage(sb.toString()).setCancelable(i != 2).setPositiveButton("立即更新", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialogInterface, int i2) {
-                showing = false;
-                download(activity, m);
-            }
-        });
-        if (i == 2) {
-            positiveButton.setNegativeButton("退出助手", new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialogInterface, int i2) {
-                    showing = false;
-                    activity.finish();
-                }
-            });
-        } else {
-            positiveButton.setNegativeButton("以后再说", new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialogInterface, int i2) {
-                    showing = false;
-                    Cloud.sp(activity).edit().putInt("upd_skip", m.ver).apply();
-                }
-            });
-        }
-        if (m.page != null && m.page.startsWith("http")) {
-            positiveButton.setNeutralButton("去仓库看看", new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface dialogInterface, int i2) {
-                    showing = false;
-                    openUrl(activity, m.page);
-                }
-            });
-        }
-        positiveButton.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface dialogInterface) {
-                showing = false;
-            }
-        });
+        String title = (i == 2 ? "必须更新到 v" : "发现新版本 v") + m.name;
         try {
-            positiveButton.show();
+            final AlertDialog[] holder = new AlertDialog[1];
+            LinearLayout card = dialogBase(activity, "download", title, sb.toString());
+            card.addView(dialogBtn(activity, "立即更新", Mbe.ORANGE, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i2) {
+                    showing = false;
+                    download(activity, m);
+                }
+            }));
+            if (m.page != null && m.page.startsWith("http")) {
+                card.addView(dialogBtn(activity, "去仓库看看", Mbe.TEAL_SOFT, holder, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialogInterface, int i2) {
+                        showing = false;
+                        openUrl(activity, m.page);
+                    }
+                }));
+            }
+            if (i == 2) {
+                card.addView(dialogBtn(activity, "退出助手", Mbe.GRAY, holder, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialogInterface, int i2) {
+                        showing = false;
+                        activity.finish();
+                    }
+                }));
+            } else {
+                card.addView(dialogBtn(activity, "以后再说", Mbe.GRAY, holder, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialogInterface, int i2) {
+                        showing = false;
+                        Cloud.sp(activity).edit().putInt("upd_skip", m.ver).apply();
+                    }
+                }));
+            }
+            holder[0] = Mbe.showCardDialog(activity, card);
+            if (holder[0] != null) {
+                holder[0].setCancelable(i != 2);
+                holder[0].setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface dialogInterface) {
+                        showing = false;
+                    }
+                });
+            }
         } catch (Throwable th) {
             showing = false;
             Log.d(AppPrefs.NAME, "更新弹窗失败：" + String.valueOf(th));
@@ -479,34 +536,37 @@ public final class Updater {
             return;
         }
         showing = true;
-        String page = (m.page != null && m.page.startsWith("http")) ? m.page : Cloud.PAGE;
+        final String page = (m.page != null && m.page.startsWith("http")) ? m.page : Cloud.PAGE;
         try {
-            new AlertDialog.Builder(activity)
-                    .setTitle("这次没拉到更新清单")
-                    .setMessage("三个源都没通（" + (how == null ? "" : how.trim()) + "）。\n\n"
-                            + "下面这个 v" + (m.name == null || m.name.length() == 0 ? String.valueOf(m.ver) : m.name)
-                            + " 是**上次**拉到的清单，只能代表那天的情况，可能已经有更新的版本了。\n\n"
-                            + "等网络好了会自动再查；现在想装最新的，点「用浏览器下载」去仓库拿。")
-                    .setPositiveButton("用浏览器下载", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            showing = false;
-                            openUrl(activity, page);
-                        }
-                    })
-                    .setNegativeButton("知道了", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            showing = false;
-                        }
-                    })
-                    .setOnDismissListener(new DialogInterface.OnDismissListener() {
-                        @Override
-                        public void onDismiss(DialogInterface dialogInterface) {
-                            showing = false;
-                        }
-                    })
-                    .show();
+            final AlertDialog[] holder = new AlertDialog[1];
+            String msg = "三个源都没通（" + (how == null ? "" : how.trim()) + "）。\n\n"
+                    + "下面这个 v" + (m.name == null || m.name.length() == 0 ? String.valueOf(m.ver) : m.name)
+                    + " 是**上次**拉到的清单，只能代表那天的情况，可能已经有更新的版本了。\n\n"
+                    + "等网络好了会自动再查；现在想装最新的，点「用浏览器下载」去仓库拿。";
+            LinearLayout card = dialogBase(activity, "refresh", "这次没拉到更新清单", msg);
+            card.addView(dialogBtn(activity, "用浏览器下载", Mbe.ORANGE, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    showing = false;
+                    openUrl(activity, page);
+                }
+            }));
+            card.addView(dialogBtn(activity, "知道了", Mbe.GRAY, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    showing = false;
+                }
+            }));
+            holder[0] = Mbe.showCardDialog(activity, card);
+            if (holder[0] != null) {
+                holder[0].setCancelable(true);
+                holder[0].setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface dialogInterface) {
+                        showing = false;
+                    }
+                });
+            }
         } catch (Throwable th) {
             showing = false;
             Log.d(AppPrefs.NAME, "缓存提示弹窗失败：" + String.valueOf(th));
@@ -518,30 +578,34 @@ public final class Updater {
             return;
         }
         showing = true;
-        String trim = (str == null || str.trim().length() == 0) ? "（没有更多细节）" : str.trim();
-        AlertDialog.Builder onDismissListener = new AlertDialog.Builder(activity).setTitle("查不到更新清单").setMessage("拉清单的结果：\n" + trim + "\n\n要么手机这会儿没网，要么这几个域名被网络/安全管家拦了。清单本身很小（不到 1 KB），网络一恢复就会自动再查一次。\n\n着急的话点「打开仓库」自己下 —— 安装包和更新清单在同一个仓库里。").setCancelable(true).setNegativeButton("知道了", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialogInterface, int i) {
-                showing = false;
-            }
-        }).setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface dialogInterface) {
-                showing = false;
-            }
-        });
+        final String trim = (str == null || str.trim().length() == 0) ? "（没有更多细节）" : str.trim();
         try {
-            onDismissListener.setNeutralButton("打开仓库", new DialogInterface.OnClickListener() {
+            final AlertDialog[] holder = new AlertDialog[1];
+            String msg = "拉清单的结果：\n" + trim + "\n\n要么手机这会儿没网，要么这几个域名被网络/安全管家拦了。清单本身很小（不到 1 KB），网络一恢复就会自动再查一次。\n\n着急的话点「打开仓库」自己下 —— 安装包和更新清单在同一个仓库里。";
+            LinearLayout card = dialogBase(activity, "refresh", "查不到更新清单", msg);
+            card.addView(dialogBtn(activity, "打开仓库", Mbe.ORANGE, holder, new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface dialogInterface, int i) {
                     showing = false;
                     openUrl(activity, Cloud.PAGE);
                 }
-            });
-        } catch (Throwable unused) {
-        }
-        try {
-            onDismissListener.show();
+            }));
+            card.addView(dialogBtn(activity, "知道了", Mbe.GRAY, holder, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    showing = false;
+                }
+            }));
+            holder[0] = Mbe.showCardDialog(activity, card);
+            if (holder[0] != null) {
+                holder[0].setCancelable(true);
+                holder[0].setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface dialogInterface) {
+                        showing = false;
+                    }
+                });
+            }
         } catch (Throwable th) {
             showing = false;
             Log.d(AppPrefs.NAME, "更新失败弹窗失败：" + String.valueOf(th));

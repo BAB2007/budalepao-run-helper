@@ -111,20 +111,20 @@ public final class SketchView extends View {
     public SketchView(Context context) {
         super(context);
         this.tiles = new TileCache(context);
-        pBg.setColor(Color.parseColor("#E9EEE9"));
-        pLine.setColor(Color.parseColor("#2E9E62"));
+        pBg.setColor(Color.parseColor("#F7EFDD"));
+        pLine.setColor(Mbe.TEAL);
         pLine.setStyle(Paint.Style.STROKE);
         pLine.setStrokeWidth(dp(6.0f));
         pLine.setStrokeCap(Paint.Cap.ROUND);
         pLine.setStrokeJoin(Paint.Join.ROUND);
-        pHead.setColor(Color.parseColor("#B9F6CA"));
+        pHead.setColor(Mbe.TEAL_SOFT);
         pHead.setStyle(Paint.Style.STROKE);
         pHead.setStrokeWidth(dp(12.0f));
         pHead.setStrokeCap(Paint.Cap.ROUND);
         pHead.setStrokeJoin(Paint.Join.ROUND);
         pHead.setAlpha(110);
-        pCp.setColor(Color.parseColor("#8D6E63"));
-        pCpDone.setColor(Color.parseColor("#2E7D32"));
+        pCp.setColor(Color.parseColor("#A38F79"));
+        pCpDone.setColor(Mbe.TEAL_DARK);
         pCpRing.setColor(-1);
         pCpRing.setStyle(Paint.Style.STROKE);
         pCpRing.setStrokeWidth(dp(2.0f));
@@ -132,27 +132,27 @@ public final class SketchView extends View {
         pCpNum.setTextSize(dp(9.0f));
         pCpNum.setTextAlign(Paint.Align.CENTER);
         pCpNum.setFakeBoldText(true);
-        pStart.setColor(Color.parseColor("#1565C0"));
-        pEnd.setColor(Color.parseColor("#C62828"));
+        pStart.setColor(Mbe.TEAL_DARK);
+        pEnd.setColor(Mbe.RED_DARK);
         /* 必过打卡点：红底 + 白粗圈 + 光晕 + 「必过」标签，比普通打卡点大三圈 */
-        pMustFill.setColor(Color.parseColor("#D84315"));
-        pMustDone.setColor(Color.parseColor("#1B5E20"));
+        pMustFill.setColor(Mbe.ORANGE);
+        pMustDone.setColor(Mbe.TEAL_DARK);
         pMustRing.setColor(-1);
         pMustRing.setStyle(Paint.Style.STROKE);
         pMustRing.setStrokeWidth(dp(3.0f));
-        pMustHalo.setColor(Color.parseColor("#59D84315"));
+        pMustHalo.setColor(Color.parseColor("#66FFA23F"));
         pMustHalo.setStyle(Paint.Style.FILL);
         pMustNum.setColor(-1);
         pMustNum.setTextSize(dp(11.0f));
         pMustNum.setTextAlign(Paint.Align.CENTER);
         pMustNum.setFakeBoldText(true);
-        pMustTag.setColor(Color.parseColor("#BF360C"));
+        pMustTag.setColor(Mbe.ORANGE_DARK);
         pMustTag.setTextSize(dp(9.0f));
         pMustTag.setTextAlign(Paint.Align.CENTER);
         pMustTag.setFakeBoldText(true);
         /* 没踩到的点：灰褐小点，压得比线暗，一眼就能看出「还没亮」 */
-        pIdleFill.setColor(Color.parseColor("#7E6A5E"));
-        pIdleRing.setColor(Color.parseColor("#F2F5F2"));
+        pIdleFill.setColor(Color.parseColor("#A8957F"));
+        pIdleRing.setColor(Mbe.CREAM);
         pIdleRing.setStyle(Paint.Style.STROKE);
         pIdleRing.setStrokeWidth(dp(1.6f));
         pIdleNum.setColor(-1);
@@ -160,14 +160,14 @@ public final class SketchView extends View {
         pIdleNum.setTextAlign(Paint.Align.CENTER);
         pIdleNum.setFakeBoldText(true);
         /* 踩到了：亮绿 + 白圈 + ✓ + 名字标签 + 扩散光晕（就是你画线时「打卡点变亮」那一下） */
-        pLitFill.setColor(Color.parseColor("#12B76A"));
-        pLitHalo.setColor(Color.parseColor("#4012B76A"));
+        pLitFill.setColor(Mbe.TEAL);
+        pLitHalo.setColor(Color.parseColor("#5540C9B8"));
         pLitHalo.setStyle(Paint.Style.FILL);
         pLitTick.setColor(-1);
         pLitTick.setTextSize(dp(12.0f));
         pLitTick.setTextAlign(Paint.Align.CENTER);
         pLitTick.setFakeBoldText(true);
-        pLitTag.setColor(Color.parseColor("#0B6B43"));
+        pLitTag.setColor(Mbe.TEAL_DARK);
         pLitTag.setTextSize(dp(9.5f));
         pLitTag.setTextAlign(Paint.Align.CENTER);
         pLitTag.setFakeBoldText(true);
@@ -184,16 +184,16 @@ public final class SketchView extends View {
         pUsedTag.setTextSize(dp(9.0f));
         pUsedTag.setTextAlign(Paint.Align.CENTER);
         pUsedTag.setFakeBoldText(true);
-        pHint.setColor(Color.parseColor("#6B7A70"));
+        pHint.setColor(Mbe.INK2);
         pHint.setTextSize(dp(13.0f));
         pHint.setTextAlign(Paint.Align.CENTER);
         pHint.setAntiAlias(true);
-        pZone.setColor(Color.parseColor("#1B7A4B"));
+        pZone.setColor(Mbe.TEAL_DARK);
         pZone.setAlpha(46);
         pZone.setStyle(Paint.Style.STROKE);
         pZone.setStrokeWidth(dp(1.5f));
         pZone.setPathEffect(new DashPathEffect(new float[]{dp(9.0f), dp(7.0f)}, 0.0f));
-        setBackgroundColor(Color.parseColor("#E9EEE9"));
+        setBackgroundColor(Color.parseColor("#F7EFDD"));
     }
 
     public void setListener(Listener l) {
@@ -647,7 +647,7 @@ public final class SketchView extends View {
     protected void onDraw(Canvas canvas) {
         int w = getWidth();
         int h = getHeight();
-        canvas.drawColor(Color.parseColor("#E9EEE9"));
+        canvas.drawColor(Color.parseColor("#F7EFDD"));
         if (!hasPos()) {
             canvas.drawText("还没有跑区数据", w / 2.0f, h / 2.0f - dp(10.0f), pHint);
             canvas.drawText("先回主界面点「提取令牌」再进来", w / 2.0f, h / 2.0f + dp(14.0f), pHint);

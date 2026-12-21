@@ -17,6 +17,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.Outline;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -26,7 +27,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.security.KeyChain;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.method.ScrollingMovementMethod;
@@ -34,9 +34,12 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -48,7 +51,6 @@ import android.widget.Toast;
 import com.ledao.univ.CampusMapView;
 import com.ledao.univ.Ledao;
 import com.ledao.univ.LocalProxy;
-import com.ledao.univ.RealId;
 import com.ledao.univ.RouteGen;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -58,14 +60,10 @@ import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStream;
 import java.net.URLDecoder;
-import java.security.KeyStore;
-import java.security.MessageDigest;
-import java.security.cert.Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -80,9 +78,7 @@ public class MainActivity extends Activity implements Ledao.Log {
     private static volatile boolean FACE_ARCHIVED_THIS_RUN = false;
     private static final long FACE_MAX_BYTES = 8388608;
     private static volatile boolean FACE_USED_THIS_RUN = false;
-    /** 这一次启动里已经为「抓包」弹过一次证书安装了吗 */
-    private static volatile boolean CA_ASKED = false;
-    private static final String HELP_TEXT = "【使用说明】\n1. 点「🧑 人脸上传」，按本校要求把照片传好（本校不扫脸就不用管）。\n2. 点「📲 提取令牌」，等身份变成「已就绪 ✅」。\n3. 点「🗺 规划路线」自己画一条线，线要经过本场必过的打卡点。\n4. 点「▶ 开始跑步」，它会自动开跑、自动收尾；成功一场就要重画线、换打卡点。\n\n⚠ 刷跑期间可以开小窗去干别的，但不要息屏（息屏后定位会断，这一场就作废）。\n⚠ 中途不要重新进「步道乐跑」，最好直接把它从后台划掉。\n有其他不明白的联系煮波。";
+    private static final String HELP_TEXT = "【使用说明】\n\n1. 点「提取令牌」，等身份变成「已就绪」，登录态变为绿（保活）。最新版本登录态可以保持和步道乐跑类似的长活，提取一次令牌可长期有效，不必反复提取令牌；但是会把步道乐跑本体的登录态给踹死，踹死就踹死了，不要再登录了。助手软件也可以看「学期目标」「已完成数」「乐跑记录」「周校排行」等一系列常备功能；\n2. 点「人脸上传」，按本校要求把照片传好（本校不扫脸就不用管）。\n3. 点「规划路线」自己画一条线，线要经过本场必过的打卡点。\n4. 点「开始跑步」，它会自动开跑、自动收尾；本软件不提供中途刹车功能，画完路线等着跑完就行；成功一场后路线存档会清空，下场重新画线即可（同点 / 同线也可以）。\n\n⚠ 刷跑期间可以开小窗去干别的，但不要息屏（息屏后定位会断，这一场就作废）。\n⚠ 中途不要重新进「步道乐跑」，最好直接把它从后台划掉。\n有其他不明白的联系煮波。";
     /** 要红字加粗的那几个字 */
     private static final String HELP_RED = "不要息屏";
     private static final long LEDAO_DWELL_MS = 22000;
@@ -123,15 +119,15 @@ public class MainActivity extends Activity implements Ledao.Log {
     private Button btnMini;
     private Button btnMore;
     private Button btnProxyHelp;
-    private Button btnRealId;
     private Button btnRun;
     private Button btnSniff;
+    /** ★ v5.0.28（1.5）：多跑区学校切换入口（Run/setRunZone → 重拉 beforeRunV260） */
+    private Button btnZone;
     /** P8：上一轮杀本体的时刻（8 秒节流，避免抓包回调把本体杀穿） */
     private static long LAST_KILL_MS = 0L;
     private LinearLayout contentRoot;
     private View drawerHolder;
     private LinearLayout drawerPanel;
-    private Thread extractThread;
     private volatile Ledao ledao;
     private CampusMapView map;
     /** 整页的滚动容器（内容一屏放不下，日志卡固定在下面自己滚） */
@@ -144,7 +140,6 @@ public class MainActivity extends Activity implements Ledao.Log {
     private RouteGen.Path planPath;
     private LinearLayout markGrid;
     private LocalProxy proxy;
-    private Thread realIdThread;
     private FrameLayout rootFrame;
     private LinearLayout routeBody;
     private ScrollView scLog;
@@ -153,6 +148,14 @@ public class MainActivity extends Activity implements Ledao.Log {
     private View scrim;
     private TextView tvAutoInfo;
     private TextView tvIdentBrief;
+    /** 令牌保活 + 步道乐跑锁死状态（首页身份区里那两行） */
+    private TextView tvLease;
+    /** ★ v5.0.46：登录态（绿=保活 / 红=失效）与学期目标/已完成 */
+    private TextView tvLoginState;
+    private TextView tvTermStats;
+    private Mbe.Progress termProgress;
+    private TextView tvTermPct;
+    private volatile String statExtra = "";
     private TextView tvLog;
     private TextView tvRouteHead;
     private TextView tvRouteInfo;
@@ -167,6 +170,24 @@ public class MainActivity extends Activity implements Ledao.Log {
     private boolean drawerOpen = false;
     private int drawerW = 292;
     private int sniffHits = 0;
+    /** 日志刷新合并：短时间一堆 log 只 setText 一次（界面更顺滑） */
+    private boolean showPending = false;
+    private final Runnable showTask = new Runnable() { // 60ms 合并刷新
+        @Override // java.lang.Runnable
+        public final void run() {
+            showPending = false;
+            refreshShow();
+            if (System.currentTimeMillis() <= logHoldUntil || scLog == null) {
+                return;
+            }
+            scLog.post(new Runnable() {
+                @Override // java.lang.Runnable
+                public final void run() {
+                    scLog.fullScroll(130);
+                }
+            });
+        }
+    };
     /** 上次打「身份已就绪」的时刻：抓包停下时几条在途请求会连打 4 次，6 秒内只认第一次 */
     private long identityReadyAt = 0L;
     private boolean pendingAutorun = false;
@@ -191,6 +212,8 @@ public class MainActivity extends Activity implements Ledao.Log {
     private int[] planCpN = null;
     /** 上一场跑成功了 —— 那条线和那组打卡点当场作废，必须重新画（一件一废） */
     private boolean planDead = false;
+    /** ★ v5.0.27：用户已确认「不在计分时段仍然开跑」，避免重复弹确认框 */
+    private boolean windowOverride = false;
     private long lastRouteRefresh = 0;
     private final Random rnd = new Random();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -198,9 +221,16 @@ public class MainActivity extends Activity implements Ledao.Log {
     /** ★ v5.0.22：界面日志被裁掉的行数（显示层的账；复制/导出读盘上完整那份，不受它影响） */
     private int logTrimmed = 0;
     private String lastPrepareError = "";
+    /** ★ v5.0.38：本次提取是否已从响应方向拿到新令牌（拿到后请求方向不得再覆盖 token 组字段） */
+    private volatile boolean gotTokenResp = false;
+    /** ★ v5.0.38：本次提取是否已派发过 onIdentityReady（防重复 stopSniff / 重复复核） */
+    private volatile boolean identityDispatched = false;
     private int sniffRound = 0;
     private long sniffFirstHitMs = 0;
     private int sniffDecryptFail = 0;
+    /** ★ v5.0.40：回包诊断（抓不到续期令牌时能看出是 102 / 接口报错 / 回包结构不认识） */
+    private int sniffRespSeen = 0;
+    private final java.util.HashMap<String, Integer> sniffRespDiag = new java.util.HashMap<String, Integer>();
     private volatile long notiAt = 0;
 
     private void appendCapture(String str, String str2, String str3) {
@@ -223,7 +253,7 @@ public class MainActivity extends Activity implements Ledao.Log {
             return;
         }
         textView.setVisibility(0);
-        this.tvAutoInfo.setText("跑步参数：系统自动设置（无需选择）\n· 里程 2.0~5.0 公里、配速 3.5~6.0 分/公里，每次随机\n· 地图上只放本校跑区和打卡点，路线你自己画（或让程序按就近串点）\n· 速度连续变化（不是每段跳一个值），加减速限幅，像真人");
+        this.tvAutoInfo.setText("跑步参数：按「本校规则 beforeRunV260」自动设置（无需选择）\n· 里程 / 配速 / 打卡点 / 计分时段全来自服务端规则（多时段按当前时段生效）\n· 地图上只放本校跑区和打卡点，路线你自己画（或让程序按就近串点）\n· 速度连续变化（不是每段跳一个值），加减速限幅，像真人");
     }
 
     private void applyRouteOpen() {
@@ -231,60 +261,97 @@ public class MainActivity extends Activity implements Ledao.Log {
         if (linearLayout == null || this.tvRouteHead == null) {
             return;
         }
-        linearLayout.setVisibility(this.routeOpen ? 0 : 8);
+        if (this.routeOpen) {
+            if (linearLayout.getVisibility() != 0) {
+                linearLayout.setVisibility(0);
+                linearLayout.setAlpha(0.0f);
+                linearLayout.setTranslationY(-dp(6));
+                linearLayout.animate().alpha(1.0f).translationY(0.0f).setDuration(190L)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+        } else {
+            linearLayout.animate().cancel();
+            linearLayout.setVisibility(8);
+        }
         refreshRouteHead();
     }
 
+    /**
+     * ★ v5.0.46：界面去手绘/AI 味 —— 固定浅色干净配色（系统字体、白卡片、细边框、单主色）。
+     * 主题模块已从侧边栏删除，这里不再跟旧主题/背景照片走。
+     */
     private void applyTheme() {
-        AppPrefs.bg(this);
-        String bgImage = AppPrefs.bgImage(this);
-        boolean z = bgImage != null && bgImage.length() > 0;
-        int qAccent = qAccent();
-        this.contentRoot.setBackgroundColor(qBg());
-        if (this.pageScroll != null) {
-            this.pageScroll.setBackgroundColor(qBg());
-        }
-        if (z) {
-            try {
-                Bitmap decodeFile = BitmapFactory.decodeFile(bgImage);
-                if (decodeFile != null) {
-                    this.contentRoot.setBackground(new BitmapDrawable(getResources(), decodeFile));
-                }
-            } catch (Throwable unused) {
+        /* ★ v5.0.47：MBE 粗描边卡通风 —— 固定浅米奶白底 + 青绿主色 + 暖橙辅助；主题模块早已删除 */
+        try {
+            SharedPreferences tSp = getSharedPreferences("ledao", 0);
+            int defBg = Mbe.BG;
+            int defFg = Mbe.INK;
+            int defAccent = Mbe.TEAL;
+            String oldImg = tSp.getString(AppPrefs.K_BGIMG, "");
+            if (tSp.getInt(AppPrefs.K_BG, defBg) != defBg
+                    || tSp.getInt(AppPrefs.K_FG, defFg) != defFg
+                    || tSp.getInt(AppPrefs.K_ACCENT, defAccent) != defAccent
+                    || (oldImg != null && oldImg.length() > 0)) {
+                tSp.edit().putInt(AppPrefs.K_BG, defBg).putInt(AppPrefs.K_FG, defFg)
+                        .putInt(AppPrefs.K_ACCENT, defAccent).putString(AppPrefs.K_BGIMG, "").apply();
             }
+        } catch (Throwable unused) {
         }
-        this.tvTitle.setTextColor(qAccent);
-        this.btnMenu.setTextColor(Q.on(Q.GRAY));
-        Button button = this.btnMore;
-        if (button != null) {
-            button.setTextColor(Q.on(Q.GRAY));
+        int bg = Mbe.BG;
+        int ink = Mbe.INK;
+        int ink2 = Mbe.INK2;
+        this.contentRoot.setBackgroundColor(bg);
+        if (this.pageScroll != null) {
+            this.pageScroll.setBackgroundColor(bg);
         }
-        this.tvIdentBrief.setTextColor(qInk());
-        this.tvLog.setTextColor(Q.INK);
-        this.tvRouteHead.setTextColor(qAccent);
-        ScrollView scrollView = this.scLog;
-        if (scrollView != null) {
-            scrollView.setBackground(Q.roundRect(this, z ? AppPrefs.alpha(Q.PANEL2, 0.77f) : Q.PANEL2, 0, 14));
+        if (this.tvTitle != null) {
+            this.tvTitle.setTextColor(ink);
         }
-        int qPanel = qPanel(z);
-        int qStroke = qStroke(z);
+        if (this.btnMenu != null) {
+            this.btnMenu.setTextColor(ink);
+        }
+        if (this.btnMore != null) {
+            this.btnMore.setTextColor(ink);
+        }
+        if (this.tvIdentBrief != null) {
+            this.tvIdentBrief.setTextColor(ink);
+        }
+        if (this.tvLease != null) {
+            this.tvLease.setTextColor(ink2);
+        }
+        if (this.tvRouteInfo != null) {
+            this.tvRouteInfo.setTextColor(ink2);
+        }
+        if (this.tvLog != null) {
+            this.tvLog.setTextColor(ink);
+        }
+        if (this.tvRouteHead != null) {
+            this.tvRouteHead.setTextColor(ink);
+        }
+        if (this.scLog != null) {
+            this.scLog.setBackground(Sketch.flat(this, 0xFFFFFCF5, Mbe.INK, 16f));
+        }
         for (View view : this.cards) {
             if (view != this.contentRoot) {
-                view.setBackground(Q.roundRect(this, qPanel, qStroke, 20));
+                int idx = this.cards.indexOf(view);
+                if (idx == 1 || idx == 2) {
+                    view.setBackground(Mbe.cardStars(this, Mbe.WHITE, 22f));
+                } else {
+                    view.setBackground(Mbe.box(this, Mbe.WHITE, 20f));
+                }
+                if (view.getPaddingLeft() == 0 && view.getPaddingTop() == 0) {
+                    view.setPadding(dp(14), dp(12), dp(14), dp(13));
+                }
             }
         }
-        this.tvStatus.setBackground(Q.roundRect(this, Q.mix(Q.PANEL2, qAccent, 0.22f), 0, 10));
-        this.tvStatus.setTextColor(Q.INK);
-        this.btnAlpha = z ? 0.7f : 1.0f;
+        if (this.tvStatus != null) {
+            styleStatusNote(this.tvStatus, String.valueOf(this.tvStatus.getText()));
+        }
+        this.btnAlpha = 1.0f;
         repaintButtons();
-        View view2 = this.drawerHolder;
-        if (view2 != null) {
-            int i = Q.BG;
-            if (z) {
-                i = AppPrefs.alpha(Q.BG, 0.88f);
-            }
-            view2.setBackgroundColor(i);
-            recolorDrawer(this.drawerPanel, qInk());
+        if (this.drawerHolder != null) {
+            this.drawerHolder.setBackgroundColor(Mbe.CREAM);
+            recolorDrawer(this.drawerPanel, ink);
         }
         applyMode();
         String marker = AppPrefs.marker(this);
@@ -299,11 +366,11 @@ public class MainActivity extends Activity implements Ledao.Log {
         } else if (marker == null || !marker.startsWith("a:")) {
             this.map.setMarkerSpec(marker);
         } else {
-            getSharedPreferences("ledao", 0).edit().putString(AppPrefs.K_MARKER, "c:#1B7A4B").apply();
+            getSharedPreferences("ledao", 0).edit().putString(AppPrefs.K_MARKER, "c:#2BB8A6").apply();
             if (av0IsEmpty(this)) {
                 getSharedPreferences("ledao", 0).edit().putString(AppPrefs.K_AVATAR, marker).apply();
             }
-            this.map.setMarkerSpec("c:#1B7A4B");
+            this.map.setMarkerSpec("c:#2BB8A6");
             log("[图标] 已把旧版选中的内置图片并入定位标注：" + marker);
         }
         String avatar = AppPrefs.avatar(this);
@@ -317,33 +384,55 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
+    /** 状态条：MBE 徽章 —— 失败红 / 警告橙黄 / 普通奶白 */
+    private void styleStatusNote(TextView tv, String s) {
+        if (tv == null) {
+            return;
+        }
+        int bg;
+        int fg;
+        if (s != null && s.startsWith("❌")) {
+            bg = Mbe.RED_SOFT;
+            fg = Mbe.RED_DARK;
+        } else if (s != null && s.startsWith("⚠")) {
+            bg = Mbe.YELLOW_SOFT;
+            fg = Mbe.ORANGE_DARK;
+        } else {
+            bg = Mbe.WHITE;
+            fg = Mbe.INK;
+        }
+        tv.setTextColor(fg);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setBackground(Sketch.flat(this, bg, Mbe.INK, 16f));
+    }
+
     private void archiveFaces(String str) {
-        String str2;
-        String str3;
         if (FACE_ARCHIVED_THIS_RUN) {
             return;
         }
         try {
-            long currentTimeMillis = System.currentTimeMillis();
-            File put = FaceVault.put(getFilesDir(), faceFile(SLOT_PRE), SLOT_PRE, currentTimeMillis);
-            File put2 = FaceVault.put(getFilesDir(), faceFile(SLOT_MID), SLOT_MID, currentTimeMillis);
-            int count = FaceVault.count(getFilesDir(), currentTimeMillis);
-            if (put == null && put2 == null) {
-                log("⚠ 照片留存没做成（两张都没写进库）—— 不影响跑步，只是这一场不参与查重");
+            long now = System.currentTimeMillis();
+            /* ★ v5.0.28（1.6/2.7）：本场所有槽（跑前 / 跑中×N / 跑后）都归档，不再只留两张 */
+            java.util.List<FaceSlots.Slot> slots = FaceSlots.plan(SchoolRule.loadFaceEvidence(this));
+            StringBuilder kept = new StringBuilder();
+            int archived = 0;
+            for (int i = 0; i < slots.size(); i++) {
+                FaceSlots.Slot s = slots.get(i);
+                File f = FaceSlots.file(this, s.key);
+                if (!f.isFile() || f.length() == 0) continue;
+                File put = FaceVault.put(getFilesDir(), f, s.key, now);
+                if (kept.length() > 0) kept.append("、");
+                kept.append(s.name).append(' ').append(put != null ? ((put.length() / 1024) + "KB") : "没留成");
+                if (put != null) archived++;
+            }
+            int count = FaceVault.count(getFilesDir(), now);
+            if (archived == 0) {
+                log("⚠ 照片留存没做成（本场没有可留的人脸槽）—— 不影响跑步，只是这一场不参与查重");
                 return;
             }
             FACE_ARCHIVED_THIS_RUN = true;
-            if (put != null) {
-                str2 = "跑前 " + (put.length() / 1024) + "KB";
-            } else {
-                str2 = "跑前 没留成";
-            }
-            if (put2 != null) {
-                str3 = "跑中 " + (put2.length() / 1024) + "KB";
-            } else {
-                str3 = "跑中 没留成";
-            }
-            log("🗂 已把本场照片留一份（" + str + "）：" + str2 + "、" + str3 + " —— 库里现在 " + count + " 张（只留最近 10 天、过期的自动删；只在本机、只用来查重）");
+            log("🗂 已把本场照片留一份（" + str + "）：" + kept + " —— 库里现在 " + count
+                    + " 张（只留最近 10 天、过期的自动删；只在本机、只用来查重）");
         } catch (Throwable th) {
             log("⚠ 照片留存出错了（不影响跑步）：" + Err.one(th));
         }
@@ -466,9 +555,9 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    /* renamed from: autoExtract, reason: merged with bridge method [inline-methods] */
-    public void m59lambda$captureRealId$2$comledaotesterMainActivity(boolean z) {
+    /* 身份与会话唯一入口（原 captureRealId / autoExtract 几层已合并）：只走本机 8899 代理拦截。
+       官方 4.3.3 的 xUtils 用 trust-all TrustManager，不校验证书链，所以不用装 CA。 */
+    private void startExtract(boolean z) {
         if (RUN_ACTIVE) {
             Toast.makeText(this, "正在跑步中", 0).show();
             return;
@@ -479,23 +568,31 @@ public class MainActivity extends Activity implements Ledao.Log {
             setStatus("⏳ 抓包中 —— 请打开步道乐跑");
             return;
         }
-        Thread thread = this.extractThread;
-        if (thread == null || !thread.isAlive()) {
-            this.pendingAutorun = z;
-            String str = this.identCache;
-            final String trim = str == null ? "" : str.trim();
-            log("");
-            log("========== 提取令牌 ==========");
-            setStatus("⏳ 正在启动抓取…");
-            Thread thread2 = new Thread(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda45
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m18lambda$autoExtract$0$comledaotesterMainActivity(trim);
-                }
-            }, "extract");
-            this.extractThread = thread2;
-            thread2.start();
+        this.pendingAutorun = z;
+        this.gotTokenResp = false;
+        this.identityDispatched = false;
+        log("");
+        log("========== 提取令牌 ==========");
+        setStatus("⏳ 正在启动抓取…");
+        log("   走「本地代理拦截」方式（本机 8899 代理 + VPN / 系统代理）");
+        /* ★ v5.0.25：如果之前自动锁死了步道乐跑，这里先解锁，好让本体能打开、登录 */
+        AutoLock.unlockAsync(this, "点「提取令牌」→ 先解锁步道乐跑");
+        /* ★ v5.0.25：把提取前那份身份备份一下 —— 万一本体拿它手里的旧令牌先被截到、
+           验证发现是 102（已失效），验证完会把这份备份恢复回来，免得白丢好链。 */
+        try {
+            /* ★ v5.0.37 修正：后台/开跑前续期会把新令牌落盘到 SP，identCache 可能还没同步；
+               备份优先取 SP 里最新那份，别拿旧的那份当「好链」。 */
+            String cur = getSharedPreferences("ledao", 0).getString("ident", "");
+            if (cur == null || cur.trim().length() == 0) {
+                cur = this.identCache == null ? "" : this.identCache.trim();
+            }
+            cur = Ledao.sanitizeIdent(cur);
+            if (cur != null && cur.length() > 0) {
+                getSharedPreferences("ledao_lease", 0).edit().putString("pre_extract_ident", cur).apply();
+            }
+        } catch (Throwable unused) {
         }
+        startSniff();
     }
 
     private static boolean av0IsEmpty(Context context) {
@@ -517,8 +614,6 @@ public class MainActivity extends Activity implements Ledao.Log {
     }
 
     private void buildDrawer() {
-        int i;
-        int i2;
         View view = new View(this);
         this.scrim = view;
         view.setBackgroundColor(-1728053248);
@@ -534,263 +629,150 @@ public class MainActivity extends Activity implements Ledao.Log {
         LinearLayout linearLayout = new LinearLayout(this);
         this.drawerPanel = linearLayout;
         linearLayout.setOrientation(1);
-        int i3 = 24;
-        this.drawerPanel.setPadding(dp(13), dp(2), dp(13), dp(24));
-        scrollView.addView(this.drawerPanel);
+        linearLayout.setPadding(dp(14), dp(2), dp(14), dp(26));
+        scrollView.addView(linearLayout);
         this.drawerHolder = scrollView;
-        this.drawerPanel.addView(section("🎨 主题"));
-        String[][] strArr = AppPrefs.THEMES;
-        int length = strArr.length;
-        int i4 = 0;
-        while (true) {
-            i = 3;
-            if (i4 >= length) {
-                break;
-            }
-            final String[] strArr2 = strArr[i4];
-            LinearLayout linearLayout2 = new LinearLayout(this);
-            linearLayout2.setOrientation(0);
-            linearLayout2.setGravity(16);
-            linearLayout2.setPadding(0, dp(6), 0, dp(6));
-            View view2 = new View(this);
-            GradientDrawable gradientDrawable = new GradientDrawable();
-            gradientDrawable.setColor(Color.parseColor(strArr2[3]));
-            gradientDrawable.setCornerRadius(Q.dp(this, 10));
-            view2.setBackground(gradientDrawable);
-            linearLayout2.addView(view2, new LinearLayout.LayoutParams(dp(28), dp(28)));
-            TextView textView = new TextView(this);
-            textView.setText("   " + strArr2[0]);
-            textView.setTextSize(13.5f);
-            linearLayout2.addView(textView, new LinearLayout.LayoutParams(0, -2, 1.0f));
-            TextView textView2 = new TextView(this);
-            textView2.setText("应用 ▸");
-            textView2.setTextSize(12.5f);
-            linearLayout2.addView(textView2);
-            linearLayout2.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda100
-                @Override // android.view.View.OnClickListener
-                public final void onClick(View view3) {
-                    MainActivity.this.m28lambda$buildDrawer$1$comledaotesterMainActivity(strArr2, view3);
-                }
-            });
-            this.drawerPanel.addView(linearLayout2);
-            i4++;
-        }
-        Button drawerBtn = drawerBtn("🖼  上传本地照片当背景");
-        drawerBtn.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda101
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view3) {
-                MainActivity.this.m33lambda$buildDrawer$2$comledaotesterMainActivity(view3);
-            }
-        });
-        this.drawerPanel.addView(drawerBtn);
-        Button drawerBtn2 = drawerBtn("清除背景照片 / 恢复纯色");
-        drawerBtn2.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda102
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view3) {
-                MainActivity.this.m34lambda$buildDrawer$3$comledaotesterMainActivity(view3);
-            }
-        });
-        this.drawerPanel.addView(drawerBtn2);
-        TextView textView3 = new TextView(this);
-        textView3.setTextSize(11.0f);
-        textView3.setPadding(0, dp(6), 0, 0);
-        textView3.setText("字体颜色随主题自动匹配（深色主题用浅字，浅色主题用深字）。");
-        this.drawerPanel.addView(textView3);
-        this.drawerPanel.addView(section("🏃 水滴颜色"));
-        TextView textView4 = new TextView(this);
-        textView4.setTextSize(12.0f);
-        textView4.setText("定位标注是水滴状的，这里是水滴的颜色（描边和底色，选了图片也保留这一圈）：");
-        textView4.setLineSpacing(dp(2), 1.0f);
-        this.drawerPanel.addView(textView4);
-        LinearLayout linearLayout3 = new LinearLayout(this);
-        linearLayout3.setOrientation(0);
-        String[] strArr3 = {"#1B7A4B", "#1565C0", "#D81B60", "#EF6C00", "#6A1B9A", "#212121"};
-        int i5 = 0;
-        while (i5 < 6) {
-            final String str = strArr3[i5];
-            View view3 = new View(this);
-            GradientDrawable gradientDrawable2 = new GradientDrawable();
-            gradientDrawable2.setColor(Color.parseColor(str));
-            gradientDrawable2.setCornerRadius(Q.dp(this, i3));
-            view3.setBackground(gradientDrawable2);
-            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(dp(36), dp(36));
-            layoutParams.setMargins(dp(i), dp(6), dp(i), dp(6));
-            view3.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda103
-                @Override // android.view.View.OnClickListener
-                public final void onClick(View view4) {
-                    MainActivity.this.m35lambda$buildDrawer$4$comledaotesterMainActivity(str, view4);
-                }
-            });
-            linearLayout3.addView(view3, layoutParams);
-            i5++;
-            i3 = 24;
-            i = 3;
-        }
-        this.drawerPanel.addView(linearLayout3);
-        this.drawerPanel.addView(section("🙂 定位标注 / 头像"));
-        TextView textView5 = new TextView(this);
-        textView5.setTextSize(12.0f);
-        textView5.setText("定位标注是水滴状的，图片就嵌在水滴里。点一下即用：");
-        textView5.setLineSpacing(dp(2), 1.0f);
-        this.drawerPanel.addView(textView5);
-        TextView textView6 = new TextView(this);
-        textView6.setTextSize(12.0f);
-        textView6.setPadding(0, dp(4), 0, dp(2));
-        textView6.setText("内置图片（" + (assetMarkers().length + assetAvatars().length) + " 张，点一下即用）：");
-        this.drawerPanel.addView(textView6);
-        LinearLayout linearLayout4 = new LinearLayout(this);
-        this.markGrid = linearLayout4;
-        linearLayout4.setOrientation(1);
-        ArrayList arrayList = new ArrayList();
-        for (String str2 : assetMarkers()) {
-            arrayList.add("markers/" + str2);
-        }
-        for (String str3 : assetAvatars()) {
-            arrayList.add("avatars/" + str3);
-        }
-        int i6 = 0;
-        while (i6 < arrayList.size()) {
-            LinearLayout linearLayout5 = new LinearLayout(this);
-            linearLayout5.setOrientation(0);
-            int i7 = i6;
-            // jadx 把 `while (i7 < …)` 摊成了 `while (true) { if (… ) {`，退出条件丢了 → 死循环
-            while (i7 < i6 + 5 && i7 < arrayList.size()) {
-                i2 = i6 + 5;
-                {
-                    final String str4 = (String) arrayList.get(i7);
-                    ImageView imageView = new ImageView(this);
-                    imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    try {
-                        InputStream open = getAssets().open(str4 + ".png");
-                        imageView.setImageBitmap(BitmapFactory.decodeStream(open));
-                        open.close();
-                    } catch (Throwable unused) {
-                    }
-                    GradientDrawable gradientDrawable3 = new GradientDrawable();
-                    gradientDrawable3.setColor(570425344);
-                    gradientDrawable3.setCornerRadius(dp(50));
-                    imageView.setBackground(gradientDrawable3);
-                    LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(dp(48), dp(48));
-                    layoutParams2.setMargins(dp(3), dp(4), dp(3), dp(4));
-                    imageView.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda104
-                        @Override // android.view.View.OnClickListener
-                        public final void onClick(View view4) {
-                            MainActivity.this.m36lambda$buildDrawer$5$comledaotesterMainActivity(str4, view4);
-                        }
-                    });
-                    linearLayout5.addView(imageView, layoutParams2);
-                    i7++;
-                }
-            }
-            this.markGrid.addView(linearLayout5);
-            i6 += 5;
-        }
-        this.drawerPanel.addView(this.markGrid);
-        LinearLayout linearLayout6 = new LinearLayout(this);
-        linearLayout6.setOrientation(0);
-        Button drawerBtn3 = drawerBtn("📁  上传自己的图片");
-        drawerBtn3.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda105
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view4) {
-                MainActivity.this.m37lambda$buildDrawer$6$comledaotesterMainActivity(view4);
-            }
-        });
-        Button drawerBtn4 = drawerBtn("🚫  不用图片（纯色水滴）");
-        drawerBtn4.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda106
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view4) {
-                MainActivity.this.m38lambda$buildDrawer$7$comledaotesterMainActivity(view4);
-            }
-        });
-        linearLayout6.addView(drawerBtn3, weight());
-        linearLayout6.addView(drawerBtn4, weight());
-        this.drawerPanel.addView(linearLayout6);
-        this.drawerPanel.addView(section("📖 使用说明"));
+
+        /* 抽屉头：奶茶 IP + 标题 + 版本 */
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(16);
+        head.setPadding(0, dp(10), 0, dp(2));
+        MascotView drawerMascot = new MascotView(this);
+        head.addView(drawerMascot, new LinearLayout.LayoutParams(dp(52), dp(56)));
+        LinearLayout headCol = new LinearLayout(this);
+        headCol.setOrientation(LinearLayout.VERTICAL);
+        headCol.setPadding(dp(9), 0, 0, 0);
+        TextView drawerTitle = UiKit.label(this, "步道乐跑助手", 19.0f);
+        drawerTitle.setTextColor(Mbe.INK);
+        drawerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        headCol.addView(drawerTitle);
+        TextView drawerSub = UiKit.label(this, Ver.name(this) + " · 通用版", 10.5f);
+        drawerSub.setTextColor(Mbe.INK2);
+        drawerSub.setTypeface(Typeface.DEFAULT_BOLD);
+        headCol.addView(drawerSub);
+        head.addView(headCol, new LinearLayout.LayoutParams(0, -2, 1.0f));
+        linearLayout.addView(head);
+
+        /* 使用说明（弹窗式卡片） */
+        linearLayout.addView(section("使用说明"));
+        LinearLayout helpCard = new LinearLayout(this);
+        helpCard.setOrientation(LinearLayout.VERTICAL);
+        helpCard.setBackground(Mbe.box(this, Mbe.WHITE, 18f));
+        helpCard.setPadding(dp(12), dp(10), dp(12), dp(11));
         TextView textView7 = new TextView(this);
         textView7.setTextSize(12.0f);
-        textView7.setLineSpacing(dp(2), 1.0f);
+        textView7.setTextColor(Mbe.INK);
+        textView7.setLineSpacing(dp(3), 1.12f);
         textView7.setText(helpText());
-        this.drawerPanel.addView(textView7);
-        this.drawerPanel.addView(section("🔗 仓库 / 作者主页"));
+        helpCard.addView(textView7);
+        linearLayout.addView(helpCard, new LinearLayout.LayoutParams(-1, -2));
+
+        linearLayout.addView(section("仓库与作者"));
         LinearLayout linearLayout7 = new LinearLayout(this);
         linearLayout7.setOrientation(0);
-        Button drawerBtn5 = drawerBtn("📦  仓库 Releases");
+        Button drawerBtn5 = drawerBtn("Releases");
+        Mbe.icon(drawerBtn5, "download", 16f);
         drawerBtn5.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda107
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m39lambda$buildDrawer$8$comledaotesterMainActivity(view4);
             }
         });
-        Button drawerBtn6 = drawerBtn("📦  GitHub 仓库");
+        Button drawerBtn6 = drawerBtn("GitHub 仓库");
         drawerBtn6.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda108
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m40lambda$buildDrawer$9$comledaotesterMainActivity(view4);
             }
         });
-        linearLayout7.addView(drawerBtn5, weight());
-        linearLayout7.addView(drawerBtn6, weight());
-        this.drawerPanel.addView(linearLayout7);
+        LinearLayout.LayoutParams dblp1 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        dblp1.setMargins(0, dp(5), dp(3), 0);
+        linearLayout7.addView(drawerBtn5, dblp1);
+        LinearLayout.LayoutParams dblp2 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        dblp2.setMargins(dp(3), dp(5), 0, 0);
+        linearLayout7.addView(drawerBtn6, dblp2);
+        linearLayout.addView(linearLayout7);
         LinearLayout linearLayout8 = new LinearLayout(this);
         linearLayout8.setOrientation(0);
-        Button drawerBtn7 = drawerBtn("💬  问题反馈");
+        Button drawerBtn7 = drawerBtn("问题反馈");
         drawerBtn7.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda96
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m29lambda$buildDrawer$10$comledaotesterMainActivity(view4);
             }
         });
-        Button drawerBtn8 = drawerBtn("👤  GitHub 主页");
+        Button drawerBtn8 = drawerBtn("GitHub 主页");
         drawerBtn8.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda97
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m30lambda$buildDrawer$11$comledaotesterMainActivity(view4);
             }
         });
-        linearLayout8.addView(drawerBtn7, weight());
-        linearLayout8.addView(drawerBtn8, weight());
-        this.drawerPanel.addView(linearLayout8);
-        this.drawerPanel.addView(section("💬 开发者留言"));
+        LinearLayout.LayoutParams dblp3 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        dblp3.setMargins(0, dp(2), dp(3), 0);
+        linearLayout8.addView(drawerBtn7, dblp3);
+        LinearLayout.LayoutParams dblp4 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        dblp4.setMargins(dp(3), dp(2), 0, 0);
+        linearLayout8.addView(drawerBtn8, dblp4);
+        linearLayout.addView(linearLayout8);
+
+        linearLayout.addView(section("开发者留言"));
+        LinearLayout devCard = new LinearLayout(this);
+        devCard.setOrientation(LinearLayout.VERTICAL);
+        devCard.setBackground(Mbe.box(this, Mbe.WHITE, 18f));
+        devCard.setPadding(dp(12), dp(10), dp(12), dp(11));
         TextView textView8 = new TextView(this);
         textView8.setTextSize(12.0f);
-        textView8.setLineSpacing(dp(2), 1.0f);
+        textView8.setTextColor(Mbe.INK);
+        textView8.setLineSpacing(dp(2), 1.08f);
         textView8.setText(DevNote.MESSAGE);
-        this.drawerPanel.addView(textView8);
-        this.drawerPanel.addView(DevNote.copyRow(this));
-        this.drawerPanel.addView(DevNote.tipBlock(this));
-        this.drawerPanel.addView(section("🔄 更新"));
+        devCard.addView(textView8);
+        devCard.addView(DevNote.copyRow(this));
+        devCard.addView(DevNote.tipBlock(this));
+        linearLayout.addView(devCard, new LinearLayout.LayoutParams(-1, -2));
+
+        linearLayout.addView(section("更新"));
+        LinearLayout updCard = new LinearLayout(this);
+        updCard.setOrientation(LinearLayout.VERTICAL);
+        updCard.setBackground(Mbe.box(this, Mbe.WHITE, 18f));
+        updCard.setPadding(dp(12), dp(10), dp(12), dp(11));
         TextView textView9 = new TextView(this);
         this.updTip = textView9;
         textView9.setTextSize(11.5f);
-        this.updTip.setLineSpacing(dp(2), 1.0f);
-        this.updTip.setText(cloudTipText());
-        this.drawerPanel.addView(this.updTip);
+        textView9.setTextColor(Mbe.INK);
+        textView9.setLineSpacing(dp(2), 1.08f);
+        textView9.setText(cloudTipText());
+        updCard.addView(textView9);
+        linearLayout.addView(updCard, new LinearLayout.LayoutParams(-1, -2));
         Button drawerBtn9 = drawerBtn("检查新版本");
+        Mbe.icon(drawerBtn9, "refresh", 16f);
         drawerBtn9.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda98
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m31lambda$buildDrawer$12$comledaotesterMainActivity(view4);
             }
         });
-        this.drawerPanel.addView(drawerBtn9);
+        linearLayout.addView(drawerBtn9);
         TextView textView10 = new TextView(this);
         textView10.setTextSize(11.5f);
-        textView10.setLineSpacing(dp(2), 1.0f);
-        textView10.setTextColor(Q.DANGER);
+        textView10.setLineSpacing(dp(2), 1.08f);
+        textView10.setTextColor(Mbe.RED_DARK);
         textView10.setPadding(0, dp(8), 0, 0);
         textView10.setText("⚠ 若新版本换签名：老版本点「立即更新」会报「签名不一致」装不上，点下面这颗按钮手动下载即可。");
-        this.drawerPanel.addView(textView10);
-        Button drawerBtn10 = drawerBtn("⬇️  手动下载最新版");
+        linearLayout.addView(textView10);
+        Button drawerBtn10 = drawerBtn("手动下载最新版");
+        Mbe.icon(drawerBtn10, "download", 16f);
         drawerBtn10.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda99
             @Override // android.view.View.OnClickListener
             public final void onClick(View view4) {
                 MainActivity.this.m32lambda$buildDrawer$13$comledaotesterMainActivity(view4);
             }
         });
-        this.drawerPanel.addView(drawerBtn10);
+        linearLayout.addView(drawerBtn10);
         FrameLayout.LayoutParams layoutParams3 = new FrameLayout.LayoutParams(this.drawerW, -1);
         layoutParams3.gravity = 8388611;
-        scrollView.setVisibility(8);
+        scrollView.setVisibility(4);
         this.rootFrame.addView(scrollView, layoutParams3);
         scrollView.setTranslationX(-this.drawerW);
     }
@@ -811,25 +793,28 @@ public class MainActivity extends Activity implements Ledao.Log {
         page.addView(col, new ScrollView.LayoutParams(-1, -2));
         this.rootFrame.addView(page, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout card = Q.card(this);
+        card.setBackground(Mbe.cardStars(this, Mbe.WHITE, 22f));
+        card.setPadding(dp(11), dp(9), dp(11), dp(9));
         LinearLayout row = UiKit.row(this);
-        TextView label = UiKit.label(this, "🏃", 20.0f);
-        label.setPadding(0, 0, Q.dp(this, 7), 0);
-        row.addView(label);
+        row.setGravity(16);
+        MascotView headMascot = new MascotView(this);
+        row.addView(headMascot, new LinearLayout.LayoutParams(dp(58), dp(62)));
         LinearLayout col2 = UiKit.col(this);
-        TextView label2 = UiKit.label(this, "步道乐跑助手", 15.5f);
+        col2.setPadding(dp(7), 0, 0, 0);
+        TextView label2 = UiKit.label(this, "步道乐跑助手", 19.0f);
         this.tvTitle = label2;
-        label2.setTextColor(Q.INK);
-        TextView label3 = UiKit.label(this, Ver.name(this), 10.0f);
-        label3.setTextColor(Q.INK2);
+        label2.setTextColor(Mbe.INK);
+        label2.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView label3 = UiKit.label(this, Ver.name(this), 10.5f);
+        label3.setTextColor(Mbe.INK2);
+        label3.setTypeface(Typeface.DEFAULT_BOLD);
         col2.addView(this.tvTitle);
         col2.addView(label3);
         row.addView(col2, UiKit.weight());
-        this.btnMore = Q.btn(this, "···", Q.GRAY, 15.0f);
-        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(Q.dp(this, 48), -2);
-        layoutParams.rightMargin = Q.dp(this, 6);
+        this.btnMore = Mbe.iconButton(this, "table", Mbe.WHITE);
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(Q.dp(this, 42), Q.dp(this, 42));
+        layoutParams.rightMargin = Q.dp(this, 5);
         this.btnMore.setLayoutParams(layoutParams);
-        this.btnMore.setPadding(0, Q.dp(this, 7), 0, Q.dp(this, 8));
-        this.btnMore.setSingleLine(true);
         this.btnMore.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda3
             @Override // android.view.View.OnClickListener
             public final void onClick(View view) {
@@ -837,10 +822,10 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
         });
         row.addView(this.btnMore);
-        Button btn = Q.btn(this, "☰", Q.GRAY, 15.0f);
+        Button btn = Mbe.iconButton(this, "book", Mbe.WHITE);
         this.btnMenu = btn;
-        btn.setLayoutParams(new LinearLayout.LayoutParams(Q.dp(this, 48), -2));
-        this.btnMenu.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda10
+        btn.setLayoutParams(new LinearLayout.LayoutParams(Q.dp(this, 42), Q.dp(this, 42)));
+        btn.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda10
             @Override // android.view.View.OnClickListener
             public final void onClick(View view) {
                 MainActivity.this.m42lambda$buildUI$1$comledaotesterMainActivity(view);
@@ -848,46 +833,57 @@ public class MainActivity extends Activity implements Ledao.Log {
         });
         row.addView(this.btnMenu);
         card.addView(row);
-        TextView label4 = UiKit.label(this, getString(R.string.run_time_rule), 10.0f);
-        label4.setTextColor(Q.INK2);
-        label4.setGravity(8388613);
-        card.addView(label4);
         col.addView(card);
+        this.cards.add(card);
         LinearLayout linearLayout = new LinearLayout(this);
         linearLayout.setOrientation(1);
-        linearLayout.setBackground(round(-1, "#D6E2DA", 8));
-        linearLayout.setPadding(dp(9), dp(7), dp(9), dp(7));
+        linearLayout.setBackground(Mbe.cardStars(this, Mbe.WHITE, 22f));
+        linearLayout.setPadding(dp(14), dp(12), dp(14), dp(13));
+        /* ★ v5.0.46：登录态（绿=保活 / 红=失效）+ 学期目标 / 已完成 */
+        LinearLayout statusRow = UiKit.row(this);
+        statusRow.setGravity(16);
+        TextView tvLogin = new TextView(this);
+        this.tvLoginState = tvLogin;
+        tvLogin.setTextSize(11.5f);
+        tvLogin.setTypeface(Typeface.DEFAULT_BOLD);
+        tvLogin.setPadding(dp(11), dp(5), dp(11), dp(6));
+        tvLogin.setText("● 登录态：失效");
+        statusRow.addView(tvLogin);
+        linearLayout.addView(statusRow);
+        TextView tvTerm = new TextView(this);
+        this.tvTermStats = tvTerm;
+        tvTerm.setTextSize(12.0f);
+        tvTerm.setTextColor(Q.INK);
+        tvTerm.setLineSpacing(dp(2), 1.08f);
+        tvTerm.setPadding(0, dp(8), 0, 0);
+        tvTerm.setText("学期目标 — 次 · 已完成 — 次");
+        linearLayout.addView(tvTerm);
+        LinearLayout progRow = UiKit.row(this);
+        progRow.setPadding(0, dp(6), 0, 0);
+        this.termProgress = new Mbe.Progress(this);
+        progRow.addView(this.termProgress, new LinearLayout.LayoutParams(0, dp(18), 1.0f));
+        this.tvTermPct = Mbe.chip(this, "进度 —", Mbe.YELLOW_SOFT, Mbe.INK);
+        LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(-2, -2);
+        pctLp.leftMargin = dp(8);
+        progRow.addView(this.tvTermPct, pctLp);
+        linearLayout.addView(progRow);
         TextView textView = new TextView(this);
         this.tvIdentBrief = textView;
         textView.setTextSize(11.5f);
-        this.tvIdentBrief.setTextColor(Color.parseColor("#2C3A31"));
-        this.tvIdentBrief.setLineSpacing(dp(1), 1.0f);
+        this.tvIdentBrief.setTextColor(Color.parseColor("#3A4740"));
+        this.tvIdentBrief.setLineSpacing(dp(2), 1.08f);
+        this.tvIdentBrief.setPadding(0, dp(8), 0, dp(2));
         this.tvIdentBrief.setText(identStatusText());
         linearLayout.addView(this.tvIdentBrief);
-        Button button = new Button(this);
-        this.btnRealId = button;
-        button.setText("📥 载入步道乐跑并抓取身份");
-        this.btnRealId.setTextSize(10.5f);
-        this.btnRealId.setTextColor(Color.parseColor("#5C6B62"));
-        this.btnRealId.setBackgroundColor(0);
-        this.btnRealId.setPadding(0, dp(2), 0, 0);
-        this.btnRealId.setMinHeight(0);
-        this.btnRealId.setMinimumHeight(0);
-        this.btnRealId.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda11
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view) {
-                MainActivity.this.m49lambda$buildUI$2$comledaotesterMainActivity(view);
-            }
-        });
-        linearLayout.addView(this.btnRealId);
         LinearLayout row2 = UiKit.row(this);
         LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(-1, -2);
         layoutParams2.setMargins(0, dp(4), 0, dp(2));
         /* 两个槽的按钮不再摆到首页，只留一个入口；对象还建着是因为别处的刷新逻辑还要写它们的字 */
         this.btnFacePre = faceBtn(SLOT_PRE, Q.LEMON);
         this.btnFaceMid = faceBtn(SLOT_MID, Q.CORAL);
-        this.btnFaceUpload = mkBtn("🧑  人脸上传", AppPrefs.hex(Q.LEMON), 15.0f);
-        this.btnFaceUpload.setMinHeight(dp(44));
+        this.btnFaceUpload = mkBtn("人脸上传", AppPrefs.hex(Q.LEMON), 13.5f);
+        this.btnFaceUpload.setMinHeight(dp(46));
+        Mbe.icon(this.btnFaceUpload, "face", 18f);
         this.btnFaceUpload.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -898,7 +894,8 @@ public class MainActivity extends Activity implements Ledao.Log {
         linearLayout.addView(row2, layoutParams2);
         /* ★ v5.0.9：原来是一行「透明底 + 紫字」的可点文字，看着不像按钮；
            改成跟「人脸上传 / 提取令牌」同一套 mkBtn 胶囊按钮（换主题会自动跟着变） */
-        this.btnMini = mkBtn("📌  迷你小窗", AppPrefs.hex(Q.GRAPE), 12.5f);
+        this.btnMini = mkBtn("迷你小窗", AppPrefs.hex(Q.GRAPE), 12.5f);
+        Mbe.icon(this.btnMini, "window", 17f);
         LinearLayout.LayoutParams lpMini = new LinearLayout.LayoutParams(-1, -2);
         lpMini.setMargins(0, dp(6), 0, 0);
         this.btnMini.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda12
@@ -908,36 +905,92 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
         });
         linearLayout.addView(this.btnMini, lpMini);
+        /* ★ v5.0.46：「我的」= 个人中心 / 乐跑记录 / 周校排行（都用助手手里的令牌只读拿数据） */
+        TextView tvMineHead = new TextView(this);
+        tvMineHead.setText("我的");
+        tvMineHead.setTextSize(11.0f);
+        tvMineHead.setTextColor(Q.INK2);
+        tvMineHead.setPadding(dp(2), dp(12), 0, dp(2));
+        linearLayout.addView(tvMineHead);
+        LinearLayout rowMine = UiKit.row(this);
+        Button mineProfile = mkBtn("个人中心", AppPrefs.hex(Q.SKY), 12.0f);
+        Mbe.icon(mineProfile, "user", 16f);
+        Button mineRecords = mkBtn("乐跑记录", AppPrefs.hex(Q.CORAL), 12.0f);
+        Mbe.icon(mineRecords, "doc", 16f);
+        Button mineRank = mkBtn("周校排行", AppPrefs.hex(Q.LEMON), 12.0f);
+        Mbe.icon(mineRank, "rank", 16f);
+        mineProfile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Mine.showProfile(MainActivity.this);
+            }
+        });
+        mineRecords.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Mine.showRecords(MainActivity.this);
+            }
+        });
+        mineRank.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Mine.showRank(MainActivity.this);
+            }
+        });
+        rowMine.addView(mineProfile, weight());
+        rowMine.addView(mineRecords, weight());
+        rowMine.addView(mineRank, weight());
+        linearLayout.addView(rowMine);
+        /* ★ v5.0.24：令牌保活状态 + 步道乐跑锁死状态（点文字也能打开引导） */
+        TextView tvLease = new TextView(this);
+        this.tvLease = tvLease;
+        tvLease.setTextSize(11.0f);
+        tvLease.setTextColor(Q.INK2);
+        tvLease.setLineSpacing(dp(1), 1.0f);
+        tvLease.setPadding(dp(2), dp(7), dp(2), dp(1));
+        tvLease.setText(LeaseKeeper.statusLine(this));
+        tvLease.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showLockDialog();
+            }
+        });
+        linearLayout.addView(tvLease);
         col.addView(linearLayout);
         this.cards.add(linearLayout);
-        TextView label5 = UiKit.label(this, "就绪", 12.0f);
+        TextView label5 = UiKit.label(this, "就绪", 12.5f);
         this.tvStatus = label5;
         label5.setTextColor(Q.INK);
-        this.tvStatus.setBackground(Q.roundRect(this, Q.PANEL2, 0, 10));
-        this.tvStatus.setPadding(Q.dp(this, 11), Q.dp(this, 7), Q.dp(this, 11), Q.dp(this, 8));
+        this.tvStatus.setBackground(Sketch.note(this, Q.PANEL2, Sketch.alpha(Sketch.INK, 0.72f)));
+        this.tvStatus.setPadding(Q.dp(this, 13), Q.dp(this, 9), Q.dp(this, 13), Q.dp(this, 10));
         LinearLayout.LayoutParams layoutParams3 = new LinearLayout.LayoutParams(-1, -2);
         layoutParams3.setMargins(0, Q.dp(this, 8), 0, Q.dp(this, 2));
         col.addView(this.tvStatus, layoutParams3);
         LinearLayout row3 = UiKit.row(this);
         LinearLayout.LayoutParams layoutParams4 = new LinearLayout.LayoutParams(-1, -2);
         layoutParams4.setMargins(0, dp(7), 0, 0);
-        Button mkBtn = mkBtn("▶  开始跑步", AppPrefs.hex(Q.MINT), 15.0f);
+        Button mkBtn = mkBtn("开始跑步", AppPrefs.hex(Q.MINT), 15.5f);
         this.btnRun = mkBtn;
-        mkBtn.setMinHeight(dp(46));
-        Button mkBtn2 = mkBtn("📲  提取令牌", AppPrefs.hex(Q.SKY), 15.0f);
+        mkBtn.setMinHeight(dp(50));
+        Mbe.icon(mkBtn, "run", 21f);
+        Button mkBtn2 = mkBtn("提取令牌", AppPrefs.hex(Q.CORAL), 15.5f);
         this.btnSniff = mkBtn2;
-        mkBtn2.setMinHeight(dp(46));
+        mkBtn2.setMinHeight(dp(50));
+        Mbe.icon(mkBtn2, "token", 20f);
         row3.addView(this.btnRun, weight());
         row3.addView(this.btnSniff, weight());
         col.addView(row3, layoutParams4);
         LinearLayout row4 = UiKit.row(this);
         LinearLayout.LayoutParams layoutParams5 = new LinearLayout.LayoutParams(-1, -2);
         layoutParams5.setMargins(0, dp(5), 0, 0);
-        this.btnClear = mkBtn("🧹  清空", AppPrefs.hex(Q.GRAY), 12.0f);
-        this.btnCopyLog = mkBtn("📋  复制日志", AppPrefs.hex(Q.SKY), 12.0f);
+        this.btnClear = mkBtn("清空", AppPrefs.hex(Q.GRAY), 12.0f);
+        Mbe.icon(this.btnClear, "clear", 16f);
+        this.btnCopyLog = mkBtn("复制日志", AppPrefs.hex(Q.SKY), 12.0f);
+        Mbe.icon(this.btnCopyLog, "log", 16f);
         /* ★ v5.0.22：多这一颗。剪贴板一次装不下整场日志（放多了贴到 QQ 里也会被对方截断），
            完整那份走文件：写 txt → 系统分享面板 → 发给谁都是一字不差的整份。 */
-        this.btnExport = mkBtn("📤  导出日志", AppPrefs.hex(Q.MINT), 12.0f);
+        this.btnExport = mkBtn("导出日志", AppPrefs.hex(Q.SKY), 12.0f);
+        Mbe.icon(this.btnExport, "log", 16f);
         row4.addView(this.btnClear, weight());
         row4.addView(this.btnCopyLog, weight());
         row4.addView(this.btnExport, weight());
@@ -979,7 +1032,13 @@ public class MainActivity extends Activity implements Ledao.Log {
                 MainActivity.this.log("[地图] 已跳到当前位置并放大");
             }
         });
-        this.routeBody.addView(this.map, new LinearLayout.LayoutParams(-1, dp(148)));
+        FrameLayout mapWrap = new FrameLayout(this);
+        mapWrap.setBackground(Sketch.flat(this, Mbe.CREAM, Mbe.INK, 18f));
+        mapWrap.setPadding(dp(3), dp(3), dp(3), dp(3));
+        this.map.setClipToOutline(true);
+        this.map.setOutlineProvider(new RoundOutline(dp(14)));
+        mapWrap.addView(this.map, new FrameLayout.LayoutParams(-1, dp(166)));
+        this.routeBody.addView(mapWrap, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout linearLayout3 = new LinearLayout(this);
         linearLayout3.setOrientation(0);
         linearLayout3.setPadding(0, dp(4), 0, 0);
@@ -987,7 +1046,8 @@ public class MainActivity extends Activity implements Ledao.Log {
         Button mkBtn4 = mkBtn("－", AppPrefs.hex(Q.GRAY), 15.0f);
         Button mkBtn5 = mkBtn("全校", AppPrefs.hex(Q.GRAY), 11.5f);
         Button mkBtn6 = mkBtn("定位", AppPrefs.hex(Q.SKY), 11.5f);
-        Button mkBtn7 = mkBtn("🗺 规划路线", AppPrefs.hex(Q.MINT), 12.0f);
+        Button mkBtn7 = mkBtn("规划路线", AppPrefs.hex(Q.MINT), 12.0f);
+        Mbe.icon(mkBtn7, "map", 16f);
         mkBtn3.setOnClickListener(new View.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda13
             @Override // android.view.View.OnClickListener
             public final void onClick(View view) {
@@ -1024,11 +1084,25 @@ public class MainActivity extends Activity implements Ledao.Log {
         linearLayout3.addView(mkBtn6, weight());
         linearLayout3.addView(mkBtn7, weight2());
         this.routeBody.addView(linearLayout3);
+        /* ★ v5.0.28（1.5）：多跑区切换（只有一个跑区时自动隐藏；点了以后下面 updateZoneBtn 会刷新文案） */
+        Button zBtn = mkBtn("切换跑区", AppPrefs.hex(Q.SKY), 12.0f);
+        Mbe.icon(zBtn, "map", 16f);
+        this.btnZone = zBtn;
+        zBtn.setVisibility(View.GONE);
+        zBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showZoneDialog();
+            }
+        });
+        LinearLayout.LayoutParams lpZone = new LinearLayout.LayoutParams(-1, -2);
+        lpZone.setMargins(0, dp(4), 0, 0);
+        this.routeBody.addView(zBtn, lpZone);
         TextView label8 = UiKit.label(this, "", 10.0f);
         this.tvRouteInfo = label8;
         label8.setTextColor(Q.INK2);
         this.tvRouteInfo.setPadding(Q.dp(this, 2), Q.dp(this, 4), 0, Q.dp(this, 2));
-        this.tvRouteInfo.setText("两指缩放 · 单指拖动 · 点蓝色标注跳回当前位置 · 点「🗺 规划路线」自己画一条");
+        this.tvRouteInfo.setText("两指缩放 · 单指拖动 · 点蓝色标注跳回当前位置 · 点「规划路线」自己画一条");
         this.routeBody.addView(this.tvRouteInfo);
         card3.addView(this.routeBody);
         col.addView(card3, layoutParams7);
@@ -1043,7 +1117,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         LinearLayout.LayoutParams layoutParams8 = new LinearLayout.LayoutParams(-1, dp(262));
         layoutParams8.setMargins(0, dp(6), 0, 0);
         TextView logHint = new TextView(this);
-        logHint.setText("📜 日志 · 上下滑动看历史（这块只显示最近 20 万字；完整那份在 files/log_full.log，最多 3 MB + 上一份 3 MB）");
+        logHint.setText("日志 · 上下滑动看历史（这块只显示最近 20 万字；完整那份在 files/log_full.log，最多 3 MB + 上一份 3 MB）");
         logHint.setTextSize(9.5f);
         logHint.setTextColor(Q.INK2);
         logHint.setPadding(dp(8), dp(2), 0, dp(1));
@@ -1052,8 +1126,8 @@ public class MainActivity extends Activity implements Ledao.Log {
         this.tvLog = textView2;
         textView2.setTextSize(10.5f);
         this.tvLog.setTextColor(Q.INK);
-        this.tvLog.setBackgroundColor(Q.PANEL2);
-        this.tvLog.setPadding(Q.dp(this, 8), Q.dp(this, 6), Q.dp(this, 8), Q.dp(this, 6));
+        this.tvLog.setBackgroundColor(0);
+        this.tvLog.setPadding(Q.dp(this, 12), Q.dp(this, 8), Q.dp(this, 12), Q.dp(this, 8));
         this.tvLog.setTypeface(Typeface.MONOSPACE);
         /* ★ 2026-11-26：这里原来挂了 ScrollingMovementMethod，结果它把 ACTION_MOVE
            全吃在自己身上（TextView 在 ScrollView 里高度=内容高度，自己没得滚），
@@ -1072,7 +1146,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         });
         ScrollView scrollView = new ScrollView(this);
         this.scLog = scrollView;
-        scrollView.setBackground(Q.roundRect(this, Q.PANEL2, 0, 14));
+        scrollView.setBackground(Sketch.flat(this, 0xFFFFFCF5, Mbe.INK, 16f));
         scrollView.setVerticalScrollBarEnabled(true);
         scrollView.setScrollbarFadingEnabled(false);
         scrollView.setFillViewport(true);
@@ -1121,6 +1195,9 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
         });
         buildDrawer();
+        /* 手绘风：全局套手写体 + 首屏卡片依次入场（只跑一次） */
+        Sketch.applyFonts(this.rootFrame);
+        Sketch.enter(this.contentRoot);
         return this.rootFrame;
     }
 
@@ -1153,29 +1230,6 @@ public class MainActivity extends Activity implements Ledao.Log {
             f4 += 360.0f;
         }
         return f4 < 12.0f ? Q.DANGER : f4 < 42.0f ? Q.CORAL : f4 < 70.0f ? Q.LEMON : f4 < 165.0f ? Q.MINT : f4 < 255.0f ? Q.SKY : f4 < 305.0f ? Q.GRAPE : f4 < 345.0f ? Q.PINK : Q.DANGER;
-    }
-
-    private void captureRealId(final boolean z) {
-        if (RUN_ACTIVE) {
-            Toast.makeText(this, "正在跑步中", 0).show();
-            return;
-        }
-        Thread thread = this.realIdThread;
-        if (thread != null && thread.isAlive()) {
-            log("（上一次抓取还在进行中，等它跑完）");
-            return;
-        }
-        log("");
-        log("========== 载入步道乐跑 · 现场抓取身份 ==========");
-        setStatus("⏳ 正在载入步道乐跑并抓取身份…");
-        Thread thread2 = new Thread(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda44
-            @Override // java.lang.Runnable
-            public final void run() {
-                MainActivity.this.m57lambda$captureRealId$0$comledaotesterMainActivity(z);
-            }
-        }, "realid");
-        this.realIdThread = thread2;
-        thread2.start();
     }
 
     private String cloudTipText() {
@@ -1576,15 +1630,7 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
             double minM = campusMinM();
             double maxM = campusMaxM();
-            /* 上一场用过的那组点要跳过（一场一路线 + 换了点才算换线，见 F4-4/F4-5） */
-            int[] usedCp = null;
-            try {
-                RouteUsed.Rec rec = RouteUsed.load(this);
-                if (rec.has()) {
-                    usedCp = rec.cp;
-                }
-            } catch (Throwable unused) {
-            }
+            /* v5.0.31：同点/同线不再拦截，点少了也可以直接选上一场那组 */
             /* 枚举所有点对：环长 ≈ 2×两点距离，所以里程够不够基本由"挑了哪一对"决定
                （随机抽到一对挨着的点，鼓多少边都只有 1.3 km）。按里程从大到小取第一个成立的。 */
             int[] pick = null;
@@ -1596,9 +1642,6 @@ public class MainActivity extends Activity implements Ledao.Log {
             for (int i = 0; i < cps.size(); i++) {
                 for (int j = i + 1; j < cps.size(); j++) {
                     int[] pair = new int[]{i, j};
-                    if (usedCp != null && RouteUsed.samePair(pair, usedCp)) {
-                        continue;
-                    }
                     double sep = SketchPlan.distM(cps.get(i)[0], cps.get(i)[1], cps.get(j)[0], cps.get(j)[1]);
                     if (sep < minM * 0.35d) {
                         continue;      // 两点太近：环怎么鼓都到不了 2 km
@@ -1919,7 +1962,9 @@ public class MainActivity extends Activity implements Ledao.Log {
                 this.planPath = null;
                 this.planKm = 0.0d;
                 log("[地图] " + campus.source);
-                log("[地图] 先点「📲 提取令牌」把本校跑区取回来，地图先空着");
+                log(campus.has()
+                        ? "[地图] 跑区在、但服务端没下发打卡点坐标 —— 去「🗺 规划路线」点「🔄 刷新点」补拉，或重新提取令牌后再规划（不再撒假候选点）"
+                        : "[地图] 先点「📲 提取令牌」把本校跑区取回来，地图先空着");
                 return;
             }
             this.map.setBlank(false);
@@ -1954,11 +1999,13 @@ public class MainActivity extends Activity implements Ledao.Log {
                 this.planIds = null;
                 this.planSeed = 0L;
                 double kmHand = Math.round(drawn.length / 100.0d) / 10.0d;
-                if (kmHand < 2.0d) {
-                    kmHand = 2.0d;
+                double mnK = campusMinM() / 1000.0d;
+                double mxK = campusMaxM() / 1000.0d;
+                if (kmHand < mnK) {
+                    kmHand = mnK;
                 }
-                if (kmHand > 10.0d) {
-                    kmHand = 10.0d;
+                if (kmHand > mxK) {
+                    kmHand = mxK;
                 }
                 this.planKm = kmHand;
                 log(String.format(Locale.CHINA, "[地图] 用你手绘的那条：%d 米 → 本次按 %.1f 公里算（退出也不会丢，存在本机）",
@@ -1984,8 +2031,11 @@ public class MainActivity extends Activity implements Ledao.Log {
             this.planPair = pick;
             showMustOnly(cps);
             this.planIds = null;
-            double targetM = (this.forcedKm >= 2.0d && this.forcedKm <= 10.0d) ? this.forcedKm * 1000.0d : 0.0d;
-            double wantM = targetM > 0.0d ? targetM : (2000.0d + this.rnd.nextDouble() * 3000.0d);
+            double mnK2 = campusMinM() / 1000.0d;
+            double mxK2 = campusMaxM() / 1000.0d;
+            double targetM = (this.forcedKm >= mnK2 && this.forcedKm <= mxK2) ? this.forcedKm * 1000.0d : 0.0d;
+            double wantM = targetM > 0.0d ? targetM
+                    : (mnK2 + this.rnd.nextDouble() * Math.max(0.1d, Math.min(mxK2 - mnK2, 5.0d))) * 1000.0d;
             this.planSeed = this.rnd.nextLong() & 2147483647L;
             this.planCpN = null;
             List<double[]> chain = chainCheckpoints(cps, ia);
@@ -2013,14 +2063,16 @@ public class MainActivity extends Activity implements Ledao.Log {
             this.map.fitRoute();
             this.planPath = path;
             double km = Math.round(path.length / 100.0d) / 10.0d;
-            if (this.forcedKm >= 2.0d && this.forcedKm <= 10.0d) {
+            double mnK3 = campusMinM() / 1000.0d;
+            double mxK3 = campusMaxM() / 1000.0d;
+            if (this.forcedKm >= mnK3 && this.forcedKm <= mxK3) {
                 km = this.forcedKm;
             }
-            if (km < 2.0d) {
-                km = 2.0d;
+            if (km < mnK3) {
+                km = mnK3;
             }
-            if (km > 10.0d) {
-                km = 10.0d;
+            if (km > mxK3) {
+                km = mxK3;
             }
             this.planKm = km;
             log(String.format(Locale.CHINA, "[地图] 预览路线 %d 米（%s）→ 本次按 %.1f 公里算 · 本场必过 %d 个打卡点（%s）· 起点 #%d",
@@ -2179,7 +2231,7 @@ public class MainActivity extends Activity implements Ledao.Log {
                 RouteStore.wipe(this);
                 log("[路线] 存档这条就是上一场跑掉的（签章 " + used.sig + "）—— 已作废");
                 log("        点「🗺 规划路线」重新画一条；上一场用的打卡点（" + used.brief()
-                        + "）这一场不能再报");
+                        + "）本场可相同（点少/场地小也允许）");
                 setStatus("🗺 上一场跑完了 —— 那条线作废，点「🗺 规划路线」重画");
                 return;
             }
@@ -2212,11 +2264,13 @@ public class MainActivity extends Activity implements Ledao.Log {
         int[] planMust = saved.planMust != null && saved.planMust.length > 0 ? saved.planMust : saved.must;
         this.planPair = planMust.length > 0 ? planMust.clone() : null;
         double km = saved.km > 0.0d ? saved.km : Math.round(acc / 100.0d) / 10.0d;
-        if (km < 2.0d) {
-            km = 2.0d;
+        double mnK4 = campusMinM() / 1000.0d;
+        double mxK4 = campusMaxM() / 1000.0d;
+        if (km < mnK4) {
+            km = mnK4;
         }
-        if (km > 10.0d) {
-            km = 10.0d;
+        if (km > mxK4) {
+            km = mxK4;
         }
         this.planKm = km;
         SchoolRule ruleNow = SchoolRule.load(this);
@@ -2304,40 +2358,55 @@ public class MainActivity extends Activity implements Ledao.Log {
         if (!faceOn()) {
             logFace("🧑 本校刷脸 —— " + (SchoolRule.faceRegisteredCached(this)
                     ? "服务端说这一场不用扫脸（" + SchoolRule.faceWhy(this) + "）—— 不用设照片，直接开跑"
-                    : "服务端说本校没有刷脸服务（" + SchoolRule.faceWhy(this) + "）—— 不用设照片、不查两张脸，直接开跑；这一场 run_face_verify_id 传 0"));
+                    : "服务端说本校没有刷脸服务（" + SchoolRule.faceWhy(this) + "）—— 不用设照片、不查照片，直接开跑；这一场 run_face_verify_id 传占位值"));
+            return true;
+        }
+        /* ★ v5.0.28（1.6）：按 FaceSlots.plan 校验全部槽位（跑前 / 跑中×N / 跑后），不再只看前两个 */
+        SchoolRule fr = SchoolRule.loadFaceEvidence(this);
+        /* ★ v5.0.29：face_verify_type=2 走支付宝小程序，不需要本地照片槽 */
+        if (fr != null && fr.faceAlipay()) {
+            logFace("🧑 本校刷脸 = 支付宝小程序核验（face_verify_type=2）—— 无需本地照片，起跑/途中/跑后自动跳支付宝并轮询结果");
+            return true;
+        }
+        java.util.List<FaceSlots.Slot> slots = FaceSlots.plan(fr);
+        if (slots.isEmpty()) {
             return true;
         }
         final String str;
         final String str2;
-        /* 这一场到底要哪几个框，按服务端规则现算：只要求跑前的学校就不该被「跑中那张」拦住 */
-        SchoolRule fr = SchoolRule.loadFaceEvidence(this);
-        boolean known = fr != null && fr.faceKnown();
-        boolean needPre = !known || fr.faceStart;
-        boolean needMid = known && fr.faceMiddle;
-        File faceFile = faceFile(SLOT_PRE);
-        File faceFile2 = faceFile(SLOT_MID);
-        boolean z = faceFile.exists() && faceFile.length() > 0;
-        boolean z2 = faceFile2.exists() && faceFile2.length() > 0;
-        boolean preOk = !needPre || z;
-        boolean midOk = !needMid || z2;
-        if (!preOk && !midOk) {
-            str = "还没设置人脸照片";
-            str2 = "这一场要验 " + (needPre && needMid ? "两次" : "一次") + "脸，照片都要现设：\n\n"
-                    + (needPre ? "① 「跑前」—— 起跑那一下核验用的\n" : "")
-                    + (needMid ? "② 「跑中·第1次」—— 跑到 " + (fr != null && fr.middleDistance > 0 ? fr.middleDistance + " m 之后" : "中途") + "核验用的（要换一张不一样的）\n" : "")
-                    + "\n点首页「🧑 人脸上传」进上传页，按上面的框一张一张传好，再点「▶ 开始跑步」。跑完这一场用过的照片会自动删除。";
-        } else if (!preOk) {
-            str = "缺「跑前」那张";
-            str2 = "跑中那张已经有了，还差起跑那次要用的 —— 点首页「🧑 人脸上传」，把 ① 跑前 补上（户外、正脸）。";
-        } else if (!midOk) {
-            str = "缺「跑中·第1次」那张";
-            str2 = "跑前那张已经有了，还差跑到中途那次要用的 —— 点首页「🧑 人脸上传」，把 ② 跑中·第1次 补上，而且必须和跑前那张不一样。";
-        } else if (needPre && needMid && sameFaceImage(faceFile, faceFile2)) {
-            str = "两张人脸照片是同一张";
-            str2 = "跑前和跑中用同一张照片不行 —— 真机这两次核验隔着几百米、十几分钟，两次拍到一模一样的一帧是不可能的，人工审查最先看的就是这个。\n\n点首页「🧑 人脸上传」，把其中一个框换成别的照片。";
+        StringBuilder missing = new StringBuilder();
+        int have = 0;
+        for (int i = 0; i < slots.size(); i++) {
+            FaceSlots.Slot s = slots.get(i);
+            if (FaceSlots.has(this, s.key)) {
+                have++;
+            } else {
+                missing.append("· ").append(s.name).append("（").append(FaceSlots.fileName(s.key)).append("）\n");
+            }
+        }
+        if (missing.length() > 0) {
+            str = "人脸照片没设齐（" + have + "/" + slots.size() + "）";
+            str2 = "这一场规则要扫 " + slots.size() + " 次脸，还差：\n\n" + missing
+                    + "\n点首页「🧑 人脸上传」，按上面的框一张一张传好，再点「▶ 开始跑步」。跑完这一场用过的照片会自动删除。";
         } else {
-            str = null;
-            str2 = null;
+            String samePair = null;
+            for (int i = 0; i < slots.size() && samePair == null; i++) {
+                File a = FaceSlots.file(this, slots.get(i).key);
+                for (int j = i + 1; j < slots.size(); j++) {
+                    File b = FaceSlots.file(this, slots.get(j).key);
+                    if (sameFaceImage(a, b)) {
+                        samePair = "「" + slots.get(i).name + "」和「" + slots.get(j).name + "」";
+                        break;
+                    }
+                }
+            }
+            if (samePair != null) {
+                str = "两个刷脸槽用了同一张照片";
+                str2 = samePair + " 是同一张照片 —— 同一场不同次核验隔着距离和时间，同一张图用两遍人工审查最容易看出来。\n\n点首页「🧑 人脸上传」，把其中一个框换成别的照片。";
+            } else {
+                str = null;
+                str2 = null;
+            }
         }
         if (str2 == null) {
             return true;
@@ -2356,6 +2425,11 @@ public class MainActivity extends Activity implements Ledao.Log {
     private void faceTipDialog(final String str) {
         if (!faceOn()) {
             faceOff();
+            return;
+        }
+        SchoolRule frAlipay = SchoolRule.loadFaceEvidence(this);
+        if (frAlipay != null && frAlipay.faceAlipay()) {
+            Toast.makeText(this, "本校走支付宝小程序核验，无需上传本地照片", 1).show();
             return;
         }
         String str2;
@@ -2567,38 +2641,18 @@ public class MainActivity extends Activity implements Ledao.Log {
     private String identStatusText() {
         String str = this.identCache;
         if (str == null || str.trim().length() <= 0) {
-            return "身份：未取到 ✗\n点下面那颗「📥 载入步道乐跑并抓取身份」取一次（要允许 VPN，然后进步道乐跑点一下「我的」）";
+            return "身份：未提取\n点下面「提取令牌」取一次（要允许 VPN，然后进步道乐跑点一下「我的」）";
         }
-        return "身份：已就绪 ✅\n" + Ledao.identChecklist(str) + "\n（点下面那颗键可重新抓取）";
-    }
-
-    /* JADX INFO: Access modifiers changed from: private */
-    public void installCa() {
-        byte[] readAsset = readAsset("ledao-ca.der");
-        if (readAsset == null) {
-            return;
-        }
-        if (isCaInstalled()) {
-            setStatus("✅ 证书已安装");
-            return;
-        }
-        /* ★ v5.0.10：Android 硬性要求「设备有锁屏密码」才允许安装 CA。
-           没设锁屏时系统那一页点了确定也只会失败 —— 所以先说清楚，别弹那个注定失败的界面。 */
-        if (!deviceSecured()) {
-            log("!! 这台机没设锁屏密码 —— Android 不允许安装 CA（设置 → 安全 → 屏幕锁定，设一个 PIN 或图案，回来再装）");
-            log("   不想设密码也行：在另一台机器上取一次身份，再想办法弄到这台机（导入码 / 联系煮波），不用证书也能刷");
-            setStatus("⚠ 没设锁屏密码，装不了证书（不是软件坏了）");
-            return;
-        }
+        String out = "身份：已就绪\n" + Ledao.identChecklist(str);
         try {
-            Intent createInstallIntent = KeyChain.createInstallIntent();
-            createInstallIntent.putExtra("CERT", readAsset);
-            createInstallIntent.putExtra("name", "Ledao Tester Root CA");
-            startActivity(createInstallIntent);
-        } catch (Throwable th) {
-            log("!! 弹出安装界面失败：" + String.valueOf(th));
-            setStatus("⚠ 请在系统设置里手动装一次证书");
+            SchoolRule r = SchoolRule.load(this);
+            String ml = r == null ? "" : r.metaLine();
+            if (ml.length() > 0) {
+                out = out + "\n" + ml;
+            }
+        } catch (Throwable ignored) {
         }
+        return out;
     }
 
     private void installFacePhoto(final Uri uri, final String str) {
@@ -2615,30 +2669,6 @@ public class MainActivity extends Activity implements Ledao.Log {
                 MainActivity.this.m71lambda$installFacePhoto$0$comledaotesterMainActivity(str, uri, str3, faceFile);
             }
         }, "face-photo").start();
-    }
-
-    private boolean isCaInstalled() {
-        byte[] readAsset = readAsset("ledao-ca.der");
-        if (readAsset == null) {
-            return false;
-        }
-        byte[] sha1 = sha1(readAsset);
-        try {
-            KeyStore keyStore = KeyStore.getInstance("AndroidCAStore");
-            keyStore.load(null, null);
-            Enumeration<String> aliases = keyStore.aliases();
-            while (aliases.hasMoreElements()) {
-                try {
-                    Certificate certificate = keyStore.getCertificate(aliases.nextElement());
-                    if (certificate != null && Arrays.equals(sha1(certificate.getEncoded()), sha1)) {
-                        return true;
-                    }
-                } catch (Exception unused) {
-                }
-            }
-        } catch (Exception unused2) {
-        }
-        return false;
     }
 
     private static boolean isCandy(int i) {
@@ -2714,7 +2744,6 @@ public class MainActivity extends Activity implements Ledao.Log {
     }
 
     static /* synthetic */ void lambda$logLine$0(final MainActivity mainActivity, String str) {
-        ScrollView scrollView;
         if (mainActivity.tvLog == null) {
             return;
         }
@@ -2722,16 +2751,16 @@ public class MainActivity extends Activity implements Ledao.Log {
         sb.append(str);
         sb.append('\n');
         mainActivity.trimShow();
-        mainActivity.refreshShow();
-        if (System.currentTimeMillis() <= mainActivity.logHoldUntil || (scrollView = mainActivity.scLog) == null) {
+        mainActivity.requestShow();
+    }
+
+    /** 把刷新合并到 45ms 后的一次 setText（自检等需要同步拿文本的地方仍直接调 refreshShow） */
+    private void requestShow() {
+        if (this.showPending) {
             return;
         }
-        scrollView.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda30
-            @Override // java.lang.Runnable
-            public final void run() {
-                mainActivity.scLog.fullScroll(130);
-            }
-        });
+        this.showPending = true;
+        this.ui.postDelayed(this.showTask, 45L);
     }
 
     static /* synthetic */ void lambda$onFaceDone$0(MainActivity mainActivity, boolean z, double d, int i) {
@@ -2930,6 +2959,11 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     private void onIdentityReady(final String str) {
         boolean containsKey;
+        /* ★ v5.0.38：同一次提取只处理一次完整身份（否则每个带 token 的响应/请求都会触发一遍） */
+        if (this.identityDispatched) {
+            return;
+        }
+        this.identityDispatched = true;
         final boolean z = this.pendingAutorun;
         this.pendingAutorun = false;
         /* 身份刚到 → 学校可能也刚好能对上，补报一条（服务端按「设备 + 日期」合并，不会多算人） */
@@ -2949,7 +2983,14 @@ public class MainActivity extends Activity implements Ledao.Log {
         long nowKill = System.currentTimeMillis();
         if (nowKill - LAST_KILL_MS > 8000L) {   // 同一轮里会被回调多次，8 秒内只杀一次
             LAST_KILL_MS = nowKill;
-            killLedaoApp("身份已拿到，立刻结束它，防止它再刷令牌");
+            /* ★ v5.0.37 修正：新令牌刚被代理截到，本体可能还没来得及把新一对写进自己的 MMKV；
+               留 350ms 再杀，避免它下次冷启动拿旧 refresh_token 直接 102。 */
+            this.ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    killLedaoApp("身份已拿到，立刻结束它，防止它再刷令牌");
+                }
+            }, 350L);
         }
         if (z) {
             this.ui.postDelayed(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda49
@@ -2975,6 +3016,12 @@ public class MainActivity extends Activity implements Ledao.Log {
     public boolean onSniffed(String str, final String str2, String str3, Map<String, String> map) {
         final String query;
         boolean z;
+        /* ★ v5.0.45：身份已派发（抓全或续期验证成功落盘）后，代理停干净前的这 2~3 秒里步道乐跑后续
+           请求还会进来 —— 它们只带旧令牌，再走 onSniffed 会用 sniffKv 旧快照把 identCache/SP
+           覆盖回去（实测把续期验证拿到的新令牌顶回旧 P1，12h 后台续期随即 102）。一律忽略。 */
+        if (this.identityDispatched) {
+            return false;
+        }
         String str4 = str3;
         if (str4 != null && str4.startsWith("key=")) {
             String decryptAny = decryptAny(str4.substring(4));
@@ -2999,8 +3046,9 @@ public class MainActivity extends Activity implements Ledao.Log {
             TreeMap<String, String> treeMap = new TreeMap<String, String>();
             try {
                 JSONObject jSONObject = new JSONObject(str4);
-                String[] strArr = {"uid", "token", "access_token", "refresh_token", "school_id", "student_num", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name"};
-                for (int i2 = 0; i2 < 12; i2++) {
+                /* ★ v5.0.27：多抓 user_id/role/card_id/duid/psid/refresh_expire（ID_KEYS 同款） */
+                String[] strArr = {"uid", "token", "access_token", "refresh_token", "refresh_expire", "role", "user_id", "card_id", "duid", "psid", "school_id", "student_num", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name", "oaid", "newMobileDeviceId", "umid", "sim_sign", "sim_code"};
+                for (int i2 = 0; i2 < strArr.length; i2++) {
                     String str5 = strArr[i2];
                     String optString = jSONObject.optString(str5, "");
                     if (optString.length() != 0 && ((!"uid".equals(str5) || (!"1".equals(optString) && !"0".equals(optString))) && (!"school_id".equals(str5) || !"0".equals(optString)))) {
@@ -3024,11 +3072,17 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
             if (treeMap.containsKey("uid") && treeMap.containsKey("token")) {
                 synchronized (this.sniffKv) {
+                    /* ★ v5.0.38：请求方向永不写入 refresh_token（那是正在拿去轮换的旧值，不是新令牌）；
+                       响应方向已经拿到新令牌后，请求方向（可能并发晚到、带的还是旧 token）也不得覆盖 token 组。 */
                     for (Map.Entry<String, String> entry2 : treeMap.entrySet()) {
                         String str7 = entry2.getKey();
-                        if (!"access_token".equals(str7)) {
-                            this.sniffKv.put(str7, entry2.getValue());
+                        if ("access_token".equals(str7) || "refresh_token".equals(str7)) {
+                            continue;
                         }
+                        if (this.gotTokenResp && ("token".equals(str7) || "refresh_expire".equals(str7))) {
+                            continue;
+                        }
+                        this.sniffKv.put(str7, entry2.getValue());
                     }
                     if (this.sniffKv.containsKey("token")) {
                         TreeMap<String, String> treeMap2 = this.sniffKv;
@@ -3042,16 +3096,8 @@ public class MainActivity extends Activity implements Ledao.Log {
                         MainActivity.this.m89lambda$onSniffed$0$comledaotesterMainActivity(query);
                     }
                 });
-                synchronized (this.sniffKv) {
-                    z = this.sniffKv.containsKey("refresh_token") && this.sniffKv.containsKey("uid");
-                }
-                if (z) {
-                    if (this.recordMode) {
-                        return false;
-                    }
-                    onIdentityReady("已拿到 uid + token + refresh_token");
-                    return true;
-                }
+                /* ★ v5.0.38：请求方向只记录 uid+token（m90 提示仍在），完整身份只认响应方向抓到的新令牌；
+                   不再在这里调 onIdentityReady —— 否则本体发 Login/RefreshToken 请求的瞬间就会被当成抓完。 */
                 final int i3 = this.sniffHits + 1;
                 this.sniffHits = i3;
                 this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda88
@@ -3078,6 +3124,10 @@ public class MainActivity extends Activity implements Ledao.Log {
     /* JADX INFO: Access modifiers changed from: private */
     public void onSniffedResp(String str, final String str2, String str3) {
         final String query;
+        /* ★ v5.0.45：身份已派发后，后续回包一律不再写入 sniffKv / identCache（防旧回包覆盖新令牌） */
+        if (this.identityDispatched) {
+            return;
+        }
         if (str3 == null || str3.length() < 8) {
             return;
         }
@@ -3086,14 +3136,20 @@ public class MainActivity extends Activity implements Ledao.Log {
             try {
                 JSONObject jSONObject = new JSONObject(str3);
                 Ledao.decryptResponse(jSONObject);
+                int respStatus = jSONObject.optInt("status", -1);
+                String respInfo = jSONObject.optString("info", "");
+                boolean tokenApi = str2 != null && str2.contains("Login/");
                 JSONObject optJSONObject = jSONObject.optJSONObject("data");
                 if (optJSONObject == null) {
+                    diagSniffResp(str2, respStatus, respInfo, tokenApi);
                     return;
                 }
                 String optString = optJSONObject.optString("access_token", "");
                 String optString2 = optJSONObject.optString("refresh_token", "");
                 String optString3 = optJSONObject.optString("uid", "");
                 if (optString.length() >= 16 || optString2.length() >= 16) {
+                    /* ★ v5.0.38：拿到的是响应里的新令牌 —— 从这里开始请求方向不得再覆盖 token 组字段 */
+                    this.gotTokenResp = true;
                     StringBuilder sb = new StringBuilder();
                     synchronized (this.sniffKv) {
                         if (optString3.length() > 0) {
@@ -3109,6 +3165,12 @@ public class MainActivity extends Activity implements Ledao.Log {
                             this.sniffKv.put("refresh_token", optString2);
                             sb.append("refresh_token ");
                         }
+                        String optString4 = optJSONObject.optString("refresh_expire", "");
+                        if (optString4.length() > 0) {
+                            this.sniffKv.put("refresh_expire", optString4);
+                            TokenLease.noteRefreshExpire(optString4);
+                            sb.append("refresh_expire ");
+                        }
                     }
                     final String trim = sb.toString().trim();
                     synchronized (this.sniffKv) {
@@ -3121,7 +3183,8 @@ public class MainActivity extends Activity implements Ledao.Log {
                         }
                     });
                     synchronized (this.sniffKv) {
-                        if (this.sniffKv.containsKey("refresh_token") && this.sniffKv.containsKey("uid")) {
+                        if (this.sniffKv.containsKey("refresh_token") && this.sniffKv.containsKey("uid")
+                                && this.sniffKv.containsKey("token")) {
                             z = true;
                         }
                     }
@@ -3129,9 +3192,49 @@ public class MainActivity extends Activity implements Ledao.Log {
                         return;
                     }
                     onIdentityReady("响应里拿到完整令牌");
+                } else {
+                    diagSniffResp(str2, respStatus, respInfo, tokenApi);
                 }
             } catch (Throwable unused) {
             }
+        }
+    }
+
+    /** ★ v5.0.40：回包诊断日志（不打印任何令牌内容）——同一接口最多 4 条，防刷屏 */
+    private void diagSniffResp(String str2, int st, String info, boolean tokenApi) {
+        try {
+            String api = str2 == null ? "?" : str2;
+            int a = api.indexOf(" /");
+            int b = api.lastIndexOf(" HTTP/");
+            if (a >= 0 && b > a) {
+                api = api.substring(a + 1, b);
+            }
+            int seen = this.sniffRespSeen + 1;
+            this.sniffRespSeen = seen;
+            if (seen == 1) {
+                log("  [响应] 开始解析回包：" + api + " → status=" + st);
+            }
+            boolean bad = st != 1;
+            if (!bad && !tokenApi) {
+                return;
+            }
+            synchronized (this.sniffRespDiag) {
+                Integer old = this.sniffRespDiag.get(api);
+                int c = old == null ? 0 : old.intValue();
+                if (c >= 4) {
+                    return;
+                }
+                this.sniffRespDiag.put(api, Integer.valueOf(c + 1));
+            }
+            if (info == null) {
+                info = "";
+            }
+            if (info.length() > 60) {
+                info = info.substring(0, 60);
+            }
+            log("  [响应] " + api + " → status=" + st + (info.length() > 0 ? "，info=" + info : "")
+                    + (!bad && tokenApi ? "（正常，但回包没带新令牌）" : ""));
+        } catch (Throwable unused) {
         }
     }
 
@@ -3191,11 +3294,11 @@ public class MainActivity extends Activity implements Ledao.Log {
         button.setTag(str);
         try {
             int parseColor = Color.parseColor(str);
-            if (!isCandy(parseColor)) {
-                parseColor = candyOf(parseColor);
-            }
-            button.setBackground(Q.pillBg(this, AppPrefs.alpha(parseColor, this.btnAlpha)));
-            button.setTextColor(Q.on(parseColor));
+            button.setBackground(Q.pillBg(this, parseColor));
+            button.setTextColor(Q.cleanFg(parseColor));
+            button.setTypeface(Typeface.DEFAULT_BOLD);
+            Sketch.font(button);
+            Sketch.press(button);
         } catch (Throwable unused) {
         }
     }
@@ -3267,8 +3370,8 @@ public class MainActivity extends Activity implements Ledao.Log {
     private void persistIdent(Ledao ledao) {
         try {
             StringBuilder sb = new StringBuilder();
-            String[] strArr = {"uid", "token", "access_token", "refresh_token", "school_id", "student_num", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name"};
-            for (int i = 0; i < 12; i++) {
+            String[] strArr = {"uid", "token", "access_token", "refresh_token", "school_id", "student_num", "mobileDeviceId", "mobileModel", "mobileOsVersion", "ostype", "version", "version_name", "refresh_expire", "user_id", "role", "card_id", "duid", "psid", "oaid", "newMobileDeviceId", "umid", "sim_sign", "sim_code"};
+            for (int i = 0; i < strArr.length; i++) {
                 String str = strArr[i];
                 String str2 = ledao.ident().get(str);
                 if (str2 != null && str2.length() != 0) {
@@ -3412,6 +3515,7 @@ public class MainActivity extends Activity implements Ledao.Log {
                     live.live = true;
                     live.save(this);
                     ledao.applyFaceRule(live);
+                    ledao.applyRuleExtras(live);
                     log("   [规则] 服务端返回值：" + live.evidence());
                     if (!live.faceRegistered()) {
                         logFace("   [人脸] 上面三个值全是 0/没下发 → 本校**未注册**刷脸服务：整场不发任何刷脸包（run_face_verify_id 传 0）");
@@ -3665,37 +3769,6 @@ public class MainActivity extends Activity implements Ledao.Log {
         return AppPrefs.alpha(Q.STROKE, z ? 0.45f : 1.0f);
     }
 
-    private byte[] readAsset(String str) {
-        try {
-            InputStream open = getAssets().open(str);
-            ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-            byte[] bArr = new byte[4096];
-            while (true) {
-                int read = open.read(bArr);
-                if (read <= 0) {
-                    open.close();
-                    return byteArrayOutputStream.toByteArray();
-                }
-                byteArrayOutputStream.write(bArr, 0, read);
-            }
-        } catch (Exception unused) {
-            return null;
-        }
-    }
-
-    private String readDeviceId() {
-        byte[] suCat = Identity.suCat(Identity.FILE_DEVID);
-        if (suCat == null) {
-            return "";
-        }
-        String trim = new String(suCat).trim();
-        if (trim.length() == 0) {
-            return "";
-        }
-        String trim2 = trim.split("\\s+")[0].trim();
-        return trim2.length() == 36 ? trim2 : "";
-    }
-
     private static byte[] readFileBytes(File file) {
         long length = 0;
         if (file != null) {
@@ -3756,10 +3829,299 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     private void refreshIdentBox() {
         TextView textView = this.tvIdentBrief;
-        if (textView == null) {
+        if (textView != null) {
+            textView.setText(identStatusText());
+        }
+        refreshLoginStateBox();
+        refreshTermBox();
+    }
+
+    /** v5.0.24：刷新首页「令牌保活 / 步道乐跑锁死」状态两行 */
+    private void refreshLeaseBox() {
+        TextView textView = this.tvLease;
+        if (textView != null) {
+            textView.setText(LeaseKeeper.statusLine(this));
+        }
+        refreshLoginStateBox();
+    }
+
+    /** ★ v5.0.46：登录态绿（保活）/ 红（失效） —— v5.0.47 MBE 粗描边徽章 */
+    private void refreshLoginStateBox() {
+        TextView tv = this.tvLoginState;
+        if (tv == null) {
             return;
         }
-        textView.setText(identStatusText());
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        boolean alive = TokenLease.loginAlive(this);
+        if (alive) {
+            tv.setText("● 登录态：保活");
+            tv.setTextColor(Mbe.TEAL_DARK);
+            tv.setBackground(Sketch.flat(this, Mbe.TEAL_SOFT, Mbe.INK, 999f));
+        } else {
+            String code = TokenLease.sessionDeadCode > 0 ? "（" + TokenLease.sessionDeadCode + "）" : "";
+            tv.setText("● 登录态：失效" + code);
+            tv.setTextColor(Mbe.RED_DARK);
+            tv.setBackground(Sketch.flat(this, Mbe.RED_SOFT, Mbe.INK, 999f));
+        }
+    }
+
+    /** ★ v5.0.46：学期目标 / 已完成（+ 总里程/本周） —— v5.0.47 加进度条 + 进度标签 */
+    private void refreshTermBox() {
+        TextView tv = this.tvTermStats;
+        if (tv == null) {
+            return;
+        }
+        int goal = AppPrefs.sp(this).getInt(AppPrefs.K_TERM_GOAL, -1);
+        int done = AppPrefs.sp(this).getInt(AppPrefs.K_TERM_DONE, -1);
+        StringBuilder sb = new StringBuilder();
+        sb.append("学期目标 ").append(goal >= 0 ? (goal + " 次") : "—");
+        sb.append(" · 已完成 ").append(done >= 0 ? (done + " 次") : "—");
+        String extra = this.statExtra;
+        if (extra != null && extra.length() > 0) {
+            sb.append('\n').append(extra);
+        }
+        tv.setText(sb.toString());
+        if (this.termProgress != null) {
+            this.termProgress.set(done >= 0 ? done : 0, goal > 0 ? goal : 0);
+        }
+        if (this.tvTermPct != null) {
+            if (goal > 0 && done >= 0) {
+                int pct = (int) Math.round(done * 100.0d / goal);
+                if (pct > 100) {
+                    pct = 100;
+                }
+                this.tvTermPct.setText("进度 " + pct + "%");
+                this.tvTermPct.setBackground(Sketch.flat(this, done >= goal ? Mbe.TEAL : Mbe.YELLOW_SOFT, Mbe.INK, 999f));
+            } else {
+                this.tvTermPct.setText("进度 —");
+            }
+        }
+    }
+
+    /** TokenLease 判了 101/102 或保活后回调：刷新首页绿/红点 */
+    static void onLoginStateChanged() {
+        final MainActivity a = LIVE;
+        if (a == null) {
+            return;
+        }
+        a.ui.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    a.refreshLoginStateBox();
+                    a.refreshLeaseBox();
+                } catch (Throwable unused) {
+                }
+            }
+        });
+    }
+
+    private void copyShort(String label, String text) {
+        int n;
+        try {
+            n = clip(text);
+        } catch (Throwable th) {
+            n = 0;
+        }
+        Toast.makeText(this, n > 0 ? ("已复制" + label) : "复制失败，请手动抄一下", 0).show();
+    }
+
+    private void openBatteryWhitelist() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+            log("[保活] 已打开「电池优化白名单」请求页 —— 点「允许」");
+        } catch (Throwable th) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                log("[保活] 已打开电池优化列表 —— 找到助手，设为「不限制 / 不优化」");
+            } catch (Throwable th2) {
+                logFail("打开电池优化设置", th2);
+            }
+        }
+    }
+
+    /**
+     * v5.0.24：「令牌保活 / 锁死步道乐跑」引导弹窗。
+     * 普通 App 没有停用别的应用的权限 —— 这里做状态检测 + 复制一次性 ADB 命令，外加不碰电脑的替代做法。
+     */
+    private void showLockDialog() {
+        try {
+            int state = LeaseKeeper.ledaoState(this);
+            boolean autoOn = AutoLock.isAutoEnabled(this);
+            final LinearLayout card = Mbe.dialogCard(this);
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            android.widget.ImageView ic = new android.widget.ImageView(this);
+            ic.setImageDrawable(new MbeIcon(this, "token", 24f));
+            head.addView(ic, new LinearLayout.LayoutParams(dp(28), dp(28)));
+            TextView title = UiKit.label(this, "令牌保活", 18.0f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(Mbe.INK);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1.0f);
+            tlp.leftMargin = dp(9);
+            head.addView(title, tlp);
+            head.addView(Mbe.chip(this, autoOn ? "自动锁死 · 开" : "自动锁死 · 关", autoOn ? Mbe.TEAL_SOFT : Mbe.GRAY, Mbe.INK));
+            card.addView(head);
+
+            TextView tv = new TextView(this);
+            tv.setTextSize(13.0f);
+            tv.setTextColor(Q.INK);
+            tv.setLineSpacing(dp(3), 1.12f);
+            tv.setPadding(0, dp(8), 0, dp(6));
+            String stateTxt = state == 2 ? "已锁死 ✅"
+                    : state == 1 ? "仍可启动 ⚠"
+                    : state == 0 ? "本机未安装" : "状态未知";
+            tv.setText("自动锁死：" + (autoOn ? "开" : "关")
+                    + " · 能力：" + AutoLock.capabilityShortText(this)
+                    + "\n步道乐跑：" + stateTxt
+                    + "\n\n锁住步道乐跑，防止它打开时续期换令牌，把助手顶成 102。");
+            card.addView(tv);
+
+            final Button bAuto = Mbe.dialogBtn(this, autoOn ? "自动锁死：开" : "自动锁死：关（点一下打开）", autoOn ? Mbe.TEAL : Mbe.GRAY, null);
+            bAuto.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    boolean now = !AutoLock.isAutoEnabled(MainActivity.this);
+                    AutoLock.setAutoEnabled(MainActivity.this, now);
+                    log("[自动锁] 自动锁死开关：" + (now ? "开" : "关"));
+                    bAuto.setText(now ? "自动锁死：开" : "自动锁死：关（点一下打开）");
+                    paintBtn(bAuto, AppPrefs.hex(now ? Q.MINT : Q.GRAY));
+                    if (now) {
+                        AutoLock.verifyThenLock(MainActivity.this, "刚打开自动锁死", 0L, null);
+                    } else {
+                        AutoLock.unlockAsync(MainActivity.this, "关掉自动锁死 → 解开步道乐跑");
+                    }
+                    refreshLeaseBox();
+                }
+            });
+            card.addView(bAuto);
+
+            Button bBatt = Mbe.dialogBtn(this, "电池无限制", Mbe.YELLOW, new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    openBatteryWhitelist();
+                }
+            });
+            card.addView(bBatt);
+
+            Button bBg = Mbe.dialogBtn(this, "自启动 / 后台页", Mbe.GRAY, new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    String page = openRomBackgroundPage();
+                    log("[保活] 打开的是：" + (page == null ? "（没打开任何页面）" : page));
+                }
+            });
+            card.addView(bBg);
+
+            TextView tip = new TextView(this);
+            tip.setTextSize(11.5f);
+            tip.setTextColor(Q.INK2);
+            tip.setLineSpacing(dp(2), 1.15f);
+            tip.setPadding(0, dp(12), 0, dp(2));
+            tip.setText("保活：每 12 小时自动续期一次；划掉最近任务不影响，进程被杀后由 JobScheduler / 闹钟兜底。\n"
+                    + "重新提取：点「提取令牌」会自动解锁步道乐跑；抓完验证续期成功后会再锁上。\n"
+                    + "给助手的保活设置：电池无限制 + 允许自启动。");
+            card.addView(tip);
+
+            final AlertDialog[] holder = new AlertDialog[1];
+            card.addView(Mbe.dialogBtn(this, "关闭", Mbe.TEAL_SOFT, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) {
+                        holder[0].dismiss();
+                    }
+                }
+            }));
+            holder[0] = Mbe.showCardDialog(this, card);
+            refreshLeaseBox();
+        } catch (Throwable th) {
+            logFail("打开锁死引导", th);
+        }
+    }
+
+    /**
+     * v5.0.25 自检：自动锁死 / 解锁走一遍（先锁 1.5 秒再还原，原本锁着就不动）。
+     * adb shell am start -n com.ledao.univ/.MainActivity --es selftest autolock
+     */
+    private void selfTestAutoLock() {
+        log("[自检] 自动锁死自检开始：能力=" + AutoLock.capabilityText(this));
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean wasLocked = AutoLock.ledaoState(MainActivity.this) == 2;
+                log("[自检] 锁之前：state=" + AutoLock.ledaoState(MainActivity.this) + "（" + LeaseKeeper.ledaoLockText(MainActivity.this) + "）");
+                boolean locked = AutoLock.lockInternal(MainActivity.this, "自检");
+                log("[自检] lockInternal → " + locked + "；现在 state=" + AutoLock.ledaoState(MainActivity.this)
+                        + "（" + LeaseKeeper.ledaoLockText(MainActivity.this) + "）");
+                try {
+                    Thread.sleep(1500L);
+                } catch (Throwable unused) {
+                }
+                if (!wasLocked) {
+                    boolean unlocked = AutoLock.unlockInternal(MainActivity.this, "自检还原");
+                    log("[自检] unlockInternal → " + unlocked + "；现在 state=" + AutoLock.ledaoState(MainActivity.this)
+                            + "（" + LeaseKeeper.ledaoLockText(MainActivity.this) + "）");
+                }
+                MainActivity.onLeaseStateChanged();
+                log("[自检] 自动锁死自检结束");
+            }
+        }, "selftest-autolock").start();
+    }
+
+    /** LeaseKeeper 调：现在在不在跑步（跑步/抓包期间不后台续期） */
+    static boolean isRunActive() {
+        return RUN_ACTIVE;
+    }
+
+    /** LeaseKeeper 后台续期成功后回调：同步界面内存里的 identCache（SP 已由 TokenLease 落盘） */
+    static void onLeaseRenewed(final String newIdent) {
+        final String norm = Ledao.sanitizeIdent(newIdent);
+        final MainActivity a = LIVE;
+        if (a == null) {
+            return;
+        }
+        a.ui.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (norm != null && norm.length() > 0) {
+                        a.identCache = norm;
+                        a.persistIdentCache();
+                        a.refreshIdentBox();
+                    }
+                    a.refreshLeaseBox();
+                    a.refreshLoginStateBox();
+                } catch (Throwable unused) {
+                }
+            }
+        });
+    }
+
+    /** LeaseKeeper 后台续期的日志：能进界面日志就进，否则只进 logcat */
+    static void onLeaseLog(final String line) {
+        final MainActivity a = LIVE;
+        if (a != null) {
+            a.log(line);
+        } else {
+            Log.i("LedaoTester", String.valueOf(line));
+        }
+    }
+
+    /** LeaseKeeper 服务状态变化（起来了）时刷新首页那两行 */
+    static void onLeaseStateChanged() {
+        final MainActivity a = LIVE;
+        if (a == null) {
+            return;
+        }
+        a.ui.post(new Runnable() {
+            @Override
+            public void run() {
+                a.refreshLeaseBox();
+            }
+        });
     }
 
     private void refreshPlanInfo() {
@@ -3769,11 +4131,11 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
         textView.setVisibility(0);
         if (this.planDead) {
-            textView.setText("上一场已经跑完了 —— 那条线和那组打卡点都作废了，点「🗺 规划路线」重新画一条（必须换点）");
+            textView.setText("上一场已经跑完了 —— 路线存档已清空，点「规划路线」重新画一条（同点/同线也可以）");
             return;
         }
         if (this.sketchPath == null || this.sketchPath.pts == null || this.sketchPath.pts.size() < 4) {
-            textView.setText("还没画路线 —— 点「🗺 规划路线」自己画一条（通用版只跑你画的那条，一场一换）");
+            textView.setText("还没画路线 —— 点「规划路线」自己画一条（通用版只跑你画的那条，一场一画）");
             return;
         }
         if (this.sketchPath != null && this.sketchPath.pts != null && this.sketchPath.pts.size() >= 4) {
@@ -3789,7 +4151,7 @@ public class MainActivity extends Activity implements Ledao.Log {
                 }
                 mustTxt = " · 必过打卡点 " + msb;
             }
-            this.tvAutoInfo.setText(String.format(Locale.CHINA, "本次跑步 %.1f 公里%s · 顺路经过的其它打卡点不算（想重画就点「🗺 规划路线」）", Double.valueOf(this.planKm), mustTxt));
+            this.tvAutoInfo.setText(String.format(Locale.CHINA, "本次跑步 %.1f 公里%s · 顺路经过的其它打卡点不算（想重画就点「规划路线」）", Double.valueOf(this.planKm), mustTxt));
             return;
         }
         String[] strArr = this.planIds;
@@ -3826,7 +4188,7 @@ public class MainActivity extends Activity implements Ledao.Log {
                 msb.append('#').append(iArr[k] + 1);
             }
             this.tvAutoInfo.setText(String.format(Locale.CHINA,
-                    "本次预览里程 %.1f 公里 · 本场必过 %d 个打卡点（%s）· 从 #%d 起按就近串点（想自己画就点「🗺 规划路线」；点「开始跑步」就跑这一条）",
+                    "本次预览里程 %.1f 公里 · 本场必过 %d 个打卡点（%s）· 从 #%d 起按就近串点（想自己画就点「规划路线」；点「开始跑步」就跑这一条）",
                     Double.valueOf(this.planKm), Integer.valueOf(iArr.length), msb, Integer.valueOf(this.planPair[0] + 1)));
         }
     }
@@ -3845,7 +4207,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         drawPreviewRoute();
         log("[地图] 手动换了一条路线（" + (System.currentTimeMillis() - currentTimeMillis2) + " ms）");
         Toast.makeText(this, String.format(Locale.CHINA, "换好了：本次预览 %.1f 公里（点「开始跑步」就跑这一条）", Double.valueOf(this.planKm)), 0).show();
-        setStatus("🎲 路线已换：本次预览 " + String.format(Locale.CHINA, "%.1f", Double.valueOf(this.planKm)) + " 公里");
+        setStatus("路线已换：本次预览 " + String.format(Locale.CHINA, "%.1f", Double.valueOf(this.planKm)) + " 公里");
     }
 
     private void refreshRouteHead() {
@@ -4037,6 +4399,31 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
+    /** ★ v5.0.28（3.5）：各家国产 ROM 的保活/自启动手动指引（自动跳转失败时照着点） */
+    private String romKeepAliveGuide() {
+        String m = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toUpperCase(Locale.US);
+        String all = "小米 / Redmi / POCO（MIUI / HyperOS）：设置 → 应用设置 → 应用管理 → 助手 → 自启动「开」+ 省电策略「无限制」；最近任务里给助手上锁。\n"
+                + "华为 / 荣耀（EMUI / HarmonyOS / MagicOS）：设置 → 应用 → 应用启动管理 → 助手 → 关「自动管理」，手动打开「允许自启动、允许关联启动、允许后台活动」；电池 → 更多电池设置/休眠时保持网络连接。\n"
+                + "OPPO / 一加 / realme（ColorOS / OxygenOS）：设置 → 应用 → 应用管理 → 助手 → 耗电管理 → 允许完全后台行为 + 允许自启动；设置 → 电池 → 更多设置 → 睡眠待机优化「关」。\n"
+                + "vivo / iQOO（OriginOS / Funtouch）：设置 → 应用与权限 → 应用管理 → 助手 → 权限 → 自启动「开」；电池 → 后台耗电管理 → 允许后台高耗电；i 管家 → 应用管理 → 自启动。\n"
+                + "魅族（Flyme）：手机管家 → 权限管理 → 后台管理 → 助手 → 允许后台运行 + 自启动。\n"
+                + "三星（One UI）：设置 → 电池与设备维护 → 电池 → 后台使用限制 → 从不休眠的应用 → 加入助手；设置 → 应用 → 助手 → 电池 → 不受限制。\n"
+                + "其他机型：设置 → 应用 → 助手 → 电池/省电 → 不限制；再在「自启动 / 后台活动」里全部放行。";
+        if (m.contains("XIAOMI") || m.contains("REDMI") || m.contains("POCO")) {
+            return "【检测到你用的是小米系】\n" + all + "\n（本机已按 MIUI/HyperOS 路径验证）";
+        }
+        if (m.contains("HONOR") || m.contains("HUAWEI")) {
+            return "【检测到你用的是华为/荣耀系】\n" + all;
+        }
+        if (m.contains("OPPO") || m.contains("REALME") || m.contains("ONEPLUS")) {
+            return "【检测到你用的是 OPPO/一加/realme 系】\n" + all;
+        }
+        if (m.contains("VIVO") || m.contains("IQOO")) {
+            return "【检测到你用的是 vivo/iQOO 系】\n" + all;
+        }
+        return all;
+    }
+
     private String romPageName() {
         String upperCase = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toUpperCase(Locale.US);
         if (upperCase.contains("HONOR")) {
@@ -4112,6 +4499,17 @@ public class MainActivity extends Activity implements Ledao.Log {
         /* ★ v5.0.23：验证「Gitee 不通就换 GitHub」—— 真连一遍 + 故意把坏源排第一 */
         if ("upd".equals(str)) {
             selfTestUpd();
+            return;
+        }
+        /* ★ v5.0.25：自动锁死自检（root / 设备所有者通道：锁 1.5 秒再还原） */
+        if ("autolock".equals(str)) {
+            selfTestAutoLock();
+            return;
+        }
+        /* ★ v5.0.25：闹钟续期通道自检（给自己发一条 LeaseAlarmReceiver 广播） */
+        if ("alarm".equals(str)) {
+            sendBroadcast(new Intent(this, (Class<?>) LeaseAlarmReceiver.class));
+            log("[自检] 已给 LeaseAlarmReceiver 发一条测试广播");
             return;
         }
         if ("background".equals(str)) {
@@ -4460,9 +4858,10 @@ public class MainActivity extends Activity implements Ledao.Log {
     }
 
     private TextView section(String str) {
-        TextView label = UiKit.label(this, str, 13.5f);
-        label.setTextColor(Q.INK);
-        label.setPadding(0, dp(16), 0, dp(6));
+        TextView label = UiKit.label(this, "✦ " + str, 13.5f);
+        label.setTextColor(Mbe.TEAL_DARK);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setPadding(0, dp(14), 0, dp(6));
         return label;
     }
 
@@ -4801,10 +5200,10 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     private void setRunBtn(boolean z) {
         if (z) {
-            this.btnRun.setText("■  停止跑步");
+            this.btnRun.setText("停止跑步");
             paintBtn(this.btnRun, AppPrefs.hex(Q.DANGER));
         } else {
-            this.btnRun.setText("▶  开始跑步");
+            this.btnRun.setText("开始跑步");
             paintBtn(this.btnRun, AppPrefs.hex(Q.MINT));
             Alerts.hideBeacon(this.rootFrame, "face", 0L);
             MiniWindow.noteFace("");
@@ -4833,17 +5232,9 @@ public class MainActivity extends Activity implements Ledao.Log {
         });
     }
 
-    private static byte[] sha1(byte[] bArr) {
-        try {
-            return MessageDigest.getInstance("SHA-1").digest(bArr);
-        } catch (Exception unused) {
-            return new byte[0];
-        }
-    }
-
     private void showDupFaceDialog(final String str, String str2, int i) {
         try {
-            AlertDialog create = new AlertDialog.Builder(this).setTitle("🧑 照片重复了").setMessage("您的照片在最近存在重复上传，请重新上传照片\n\n撞上的是「" + slotLabel(str) + "」这张：留存库里 " + str2 + " 那一场留的就是同一张照片（最近 10 天一共留了 " + i + " 张，跑前、跑中都在里面）。\n\n同一张脸照连着几场反复出现，人工审查最先看出来的就是这里 ——所以这一场直接没开跑，也没往服务端传任何东西。\n\n点「重新上传」换一张最近没用过的（同一张图另存 / 微信转过一手也算同一张），再点「▶ 开始跑步」。").setPositiveButton("重新上传", new DialogInterface.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda86
+            AlertDialog create = new AlertDialog.Builder(this).setTitle("🧑 照片重复了").setMessage("您的照片在最近存在重复上传，请重新上传照片\n\n撞上的是「" + slotNameOf(str) + "」这张：留存库里 " + str2 + " 那一场留的就是同一张照片（最近 10 天一共留了 " + i + " 张，所有刷脸槽都算）。\n\n同一张脸照连着几场反复出现，人工审查最先看出来的就是这里 ——所以这一场直接没开跑，也没往服务端传任何东西。\n\n点「去人脸页换一张」换一张最近没用过的（同一张图另存 / 微信转过一手也算同一张），再点「▶ 开始跑步」。").setPositiveButton("去人脸页换一张", new DialogInterface.OnClickListener() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda86
                 @Override // android.content.DialogInterface.OnClickListener
                 public final void onClick(DialogInterface dialogInterface, int i2) {
                     MainActivity.this.m112lambda$showDupFaceDialog$0$comledaotesterMainActivity(str, dialogInterface, i2);
@@ -4881,6 +5272,18 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     private static String slotLabel(String str) {
         return SLOT_MID.equals(str) ? "跑中" : "跑前";
+    }
+
+    /** FaceSlots 槽位 key → 界面名（pre / mid1..midN / post） */
+    private static String slotNameOf(String key) {
+        if (key == null) return "人脸";
+        if ("pre".equals(key)) return "跑前";
+        if ("post".equals(key)) return "跑后";
+        if (key.startsWith("mid")) {
+            String t = key.substring(3);
+            return t.length() > 0 ? ("跑中·第" + t + "次") : "跑中";
+        }
+        return key;
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -4995,6 +5398,20 @@ public class MainActivity extends Activity implements Ledao.Log {
             Toast.makeText(this, msg, 1).show();
             return;
         }
+        /* ★ v5.0.24：后台保活续期会把 refresh_token 轮换掉并落盘 —— 开跑前以 SP 里最新那份为准，
+           免得拿内存里的旧令牌去跑（旧 refresh_token 已作废 → 102）。 */
+        try {
+            String spIdent = getSharedPreferences("ledao", 0).getString("ident", "");
+            if (spIdent != null && spIdent.trim().length() > 0) {
+                String norm = Ledao.sanitizeIdent(spIdent);
+                if (norm != null && norm.length() > 0 && !norm.equals(this.identCache)) {
+                    this.identCache = norm;
+                    refreshIdentBox();
+                    log("   [令牌] 开跑前从存档里取到最新一份（后台续期过）");
+                }
+            }
+        } catch (Throwable unusedLease) {
+        }
         String str2 = this.identCache;
         String trim = str2 == null ? "" : str2.trim();
         if (trim.length() == 0) {
@@ -5006,38 +5423,151 @@ public class MainActivity extends Activity implements Ledao.Log {
         if (facePreflight()) {
             FACE_USED_THIS_RUN = false;
             FACE_ARCHIVED_THIS_RUN = false;
-            if (forcedKm < 2.0d || forcedKm > 10.0d) {
-                d = this.planKm;
-                if (d < 2.0d || d > 10.0d) {
-                    d = (Math.round(this.rnd.nextDouble() * 30.0d) / 10.0d) + 2.0d;
-                    this.planKm = d;
-                    log("[参数] 没有预览里程（地图还没生成），现抽一个：" + d + " 公里");
+            /* ★ v5.0.27：起跑参数全部读 SchoolRule（多时段学校按「现在」选当前生效段） */
+            final SchoolRule ruleNow = SchoolRule.load(this);
+            if (ruleNow == null) {
+                String msg = "还没拉到本校规则 —— 先点「📲 提取令牌」取一次规则（含跑区/打卡点/里程配速），再开跑";
+                log("⚠ " + msg);
+                setStatus("⚠ 先提取令牌拉本校规则，再点「▶ 开始跑步」");
+                Toast.makeText(this, msg, 1).show();
+                return;
+            }
+            /* ★ v5.0.28（2.10）：assets 里的裸默认不是服务端实拉，不能拿来起跑 */
+            if (ruleNow.builtinFallback) {
+                String msg = "现在只有「内置默认规则」（非实拉，没有本校跑区/打卡点/刷脸证据）—— 先点「📲 提取令牌」拉到本校规则再开跑";
+                log("⚠ " + msg);
+                setStatus("⚠ 内置默认规则不能起跑 —— 先提取令牌拉本校规则");
+                Toast.makeText(this, msg, 1).show();
+                return;
+            }
+            if (ruleNow.ptList == null || ruleNow.ptList.isEmpty()) {
+                String msg = "服务端没下发打卡点坐标 —— 不能规划计分路线；先点「🗺 规划路线 → 🔄 刷新点」或重新提取令牌";
+                log("⚠ " + msg);
+                setStatus("⚠ 服务端没下发打卡点，不能开跑");
+                Toast.makeText(this, msg, 1).show();
+                return;
+            }
+            /* ★ v5.0.29：抓拍/第三方校验开关在开跑前显式说明（不静默忽略） */
+            String tpRisk = ruleNow.thirdPartyRisk();
+            if (tpRisk.length() > 0) {
+                log("⚠ 本校开了第三方/设备校验：" + tpRisk
+                        + " —— 本助手未集成对应 SDK，无法生成 gee_token/设备回执；本场可能被风控，日志会持续提示");
+            }
+            if (ruleNow.captureOn()) {
+                log("★ 本校抓拍策略 capture_type=" + ruleNow.captureType
+                        + " interval=" + ruleNow.captureInterval
+                        + " is_capture_zone=" + ruleNow.isCaptureZone
+                        + " → 引擎按 Run2/getCaptureStatus 协议执行");
+            }
+            long nowMs = System.currentTimeMillis();
+            if (!ruleNow.inScoringWindow(nowMs) && !this.windowOverride) {
+                String next = ruleNow.nextWindowText(nowMs);
+                StringBuilder wl = new StringBuilder();
+                for (int wi = 0; wi < ruleNow.wins.size(); wi++) {
+                    if (wi > 0) wl.append(" / ");
+                    wl.append(ruleNow.wins.get(wi).text());
                 }
+                final String msg = "现在不在本校计分时段（" + wl + "）"
+                        + (next.length() > 0 ? "；下一个：" + next : "");
+                log("⚠ " + msg);
+                setStatus("⚠ 不在计分时段 —— 现在跑完可能不计分");
+                this.ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("⚠ 不在计分时段")
+                                .setMessage(msg + "\n\n不在计分时段跑完通常不计分。仍要现在开跑吗？")
+                                .setPositiveButton("仍然开跑", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dlg, int w) {
+                                        MainActivity.this.windowOverride = true;
+                                        MainActivity.this.startRun();
+                                    }
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    }
+                });
+                return;
+            }
+            this.windowOverride = false;
+            SchoolRule.Win nowWin = ruleNow.wins.isEmpty() ? null : ruleNow.pickWindow(nowMs);
+            if (nowWin != null) {
+                ruleNow.applyWin(nowWin);
+                log("[规则] 当前计分时段 " + nowWin.text() + String.format(Locale.US,
+                        " → 里程 %.2f~%.2f km / 配速 %d~%d s/km / 必过 %d 个",
+                        ruleNow.minKm, ruleNow.maxKm, ruleNow.paceFast, ruleNow.paceSlow, ruleNow.mustCount()));
             } else {
+                log(String.format(Locale.US, "[规则] 里程 %.2f~%.2f km / 配速 %d~%d s/km / 必过 %d 个",
+                        ruleNow.minKm, ruleNow.maxKm, ruleNow.paceFast, ruleNow.paceSlow, ruleNow.mustCount()));
+            }
+            String metaWarn = ruleNow.metaWarning(nowMs);
+            if (metaWarn.length() > 0) {
+                log("⚠ [规则] " + metaWarn);
+                Toast.makeText(this, "⚠ " + metaWarn, 1).show();
+            }
+            if (!ruleNow.weekdayAllowed(nowMs)) {
+                log("⚠ [规则] week_time=" + ruleNow.weekTime + " —— 今天可能不是本校可跑日");
+            }
+            if (ruleNow.gyroOff()) {
+                log("   [规则] gyroscope_type=0 —— 本场不上传 Run2/gyroscope");
+            }
+            double minK = ruleNow.minKm > 0.0d ? ruleNow.minKm : 2.0d;
+            double maxK = ruleNow.maxKm > minK ? ruleNow.maxKm : Math.max(minK, 10.0d);
+            if (forcedKm > 0.0d && (forcedKm < minK || forcedKm > maxK)) {
+                log(String.format(Locale.US, "⚠ [参数] Intent 指定里程 %.2f km 超出本校规则 %.2f~%.2f km，忽略", forcedKm, minK, maxK));
+            }
+            if (forcedKm >= minK && forcedKm <= maxK) {
                 d = forcedKm;
                 log("[参数] 本次里程由 Intent 指定：" + d + " 公里");
+            } else {
+                d = this.planKm;
+                if (d < minK || d > maxK) {
+                    if (d > 0.0d) {
+                        d = Math.max(minK, Math.min(maxK, d));
+                        log(String.format(Locale.US, "[参数] 预览里程不在本校规则 %.2f~%.2f km 内 → 夹到 %.2f km", minK, maxK, d));
+                    } else {
+                        d = minK + Math.round(this.rnd.nextDouble() * ((maxK - minK) * 10.0d)) / 10.0d;
+                        if (d < minK) d = minK;
+                        if (d > maxK) d = maxK;
+                        log(String.format(Locale.US, "[参数] 没有预览里程（地图还没生成），按本校规则区间现抽一个：%.2f 公里", d));
+                    }
+                    this.planKm = d;
+                }
             }
-            double nextDouble = (this.rnd.nextDouble() * 0.6d) + 0.6d;
-            double nextDouble2 = (this.rnd.nextDouble() * (2.5d - nextDouble)) + 3.5d;
-            double d4 = nextDouble + nextDouble2;
-            double d5 = d >= 2.0d ? d : 2.0d;
-            double d6 = d5 <= 10.0d ? d5 : 10.0d;
-            double d7 = nextDouble2 < 3.5d ? 3.5d : nextDouble2;
-            if (d4 > TICK_SEC) {
-                d4 = 6.0d;
+            /* 配速区间：服务端 min_pace=慢界限（大）/ max_pace=快界限（小），单位 秒/公里 */
+            double fastMin = ruleNow.paceFast > 0 ? ruleNow.paceFast / 60.0d : 3.5d;
+            double slowMin = ruleNow.paceSlow > fastMin ? ruleNow.paceSlow / 60.0d : 6.0d;
+            if (fastMin < 2.0d) fastMin = 2.0d;
+            if (slowMin > 15.0d) slowMin = 15.0d;
+            double margin = Math.min(0.25d, Math.max(0.0d, (slowMin - fastMin) * 0.15d));
+            double lo = fastMin + margin;
+            double hi = slowMin - margin;
+            if (hi - lo < 0.2d) {
+                lo = fastMin;
+                hi = Math.max(slowMin, lo + 0.1d);
+            }
+            double d7 = lo + this.rnd.nextDouble() * Math.max(0.0d, (hi - lo) * 0.45d);
+            double d4 = d7 + 0.2d + this.rnd.nextDouble() * Math.max(0.0d, hi - d7 - 0.2d);
+            if (d4 > hi) {
+                d4 = hi;
             }
             if (d4 <= d7) {
-                d4 = d7 + 0.3d;
+                d4 = d7 + 0.1d;
             }
+            double d5 = Math.max(minK, Math.min(maxK, d));
+            double d6 = d5;
             double round = Math.round(d6 * 100.0d) / 100.0d;
             final double d8 = 1000.0d / (d4 * 60.0d);
             final double d9 = 1000.0d / (60.0d * d7);
-            AppPrefs.sp(this).edit().putString("ident", trim).putFloat(AppPrefs.K_DIST, (float) round).putFloat(AppPrefs.K_PACE_LO, (float) d7).putFloat(AppPrefs.K_PACE_HI, (float) d4).apply();
+            /* ★ v5.0.28（3.4）：不再把旧的 2~10km / 3.5~6.0 配速写进 AppPrefs.K_DIST / K_PACE_*（无消费方） */
+            AppPrefs.sp(this).edit().putString("ident", trim).apply();
             this.ledao = new Ledao(this);
             RUN_LEDAO = this.ledao;
             /* 刷脸这块不看本地开关，只按服务端回包：先把手上这份规则交过去占个位，
                真正定案的是 prepareSession() 里那次 beforeRunV260 的实拉返回值（开跑前一步） */
-            this.ledao.applyFaceRule(SchoolRule.loadFaceEvidence(this));
+            this.ledao.applyFaceRule(ruleNow);
+            this.ledao.applyRuleExtras(ruleNow);
             int parseIdentity = this.ledao.parseIdentity(trim);
             if (parseIdentity == 0 || !this.ledao.ident().containsKey("uid") || !this.ledao.ident().containsKey("token")) {
                 log("!! 解析失败：至少需要 uid 与 token。当前解析到 " + parseIdentity + " 个字段");
@@ -5065,33 +5595,17 @@ public class MainActivity extends Activity implements Ledao.Log {
                     ? "（你手绘的那条，" + ((int) this.sketchPath.length) + " 米）"
                     : "（自动串打卡点，想自己画点「🗺 规划路线」）";
             log("   [路线] 预览种子 " + this.planSeed + str);
-            try {
-                String readUmid = Identity.readUmid();
-                if (readUmid == null || readUmid.length() < 30) {
-                    log("   [lpi0] 读不到 umid，用内置值 ab82863e63d59e250a3d836c44277484od");
-                } else {
-                    ledao.umid = readUmid;
-                    log("   [lpi0] umid = " + readUmid);
-                }
-            } catch (Throwable th) {
-                log("   [lpi0] 读 umid 异常：" + String.valueOf(th) + "（用内置值）");
-            }
-            String readDeviceId = readDeviceId();
+            log("   [lpi0] umid 用 Ledao 内置默认值（身份与会话只走代理拦截，不读本体私有文件）");
             String str3 = ledao.ident().get("mobileDeviceId");
             if (str3 != null && str3.length() == 36) {
-                log("   [设备号] " + str3 + "（保留现有值；不用 .system_id.log 覆盖）");
+                log("   [设备号] " + str3 + "（保留现有值）");
             } else {
-                if (readDeviceId.length() != 36) {
-                    log("   ⚠ 身份里没有 mobileDeviceId —— 这一步必须去步道乐跑现场取一个");
-                    log("      → 请点「📥 载入步道乐跑并抓取身份」（它会带你走完这一步），取到之后再点「▶ 开始跑步」。");
-                    setStatus("⚠ 先点「📥 载入步道乐跑并抓取身份」，再点「▶ 开始跑步」");
-                    Toast.makeText(this, "身份里缺设备号：先点「📥 载入步道乐跑并抓取身份」", 1).show();
-                    this.pendingAutorun = false;
-                    return;
-                }
-                ledao.ident().put("mobileDeviceId", readDeviceId);
-                log("   [设备号] 现有值缺失，退回 .system_id.log：" + readDeviceId);
-                log("            ⚠ 这不是真机的 mobileDeviceId，只是兜底；有条件请用「📥 载入步道乐跑并抓取身份」现场取一个真的");
+                log("   ⚠ 身份里没有 mobileDeviceId —— 点「📲 提取令牌」走代理拦截，从本体请求里取");
+                log("      → 取到之后再点「▶ 开始跑步」。");
+                setStatus("⚠ 先点「📲 提取令牌」，再点「▶ 开始跑步」");
+                Toast.makeText(this, "身份里缺设备号：先点「📲 提取令牌」", 1).show();
+                this.pendingAutorun = false;
+                return;
             }
             log("");
             log("=== 本次参数（系统自动设置） ===");
@@ -5127,7 +5641,8 @@ public class MainActivity extends Activity implements Ledao.Log {
                 log("   ⚠ 无续期令牌：只能跑一次");
             }
             ledao.localIp = Ledao.wifiIp();
-            ledao.termId = "13119";
+            /* ★ v5.0.27：termId 不再写死 13119 —— 用规则里实拉的 term_id（引擎 beforeRun 回包还会再覆盖） */
+            ledao.termId = ruleNow.termId == null ? "" : ruleNow.termId;
             Alerts.clearPending(this);
             Alerts.clearBeacons(this.rootFrame);
             MiniWindow.noteFace("");
@@ -5155,29 +5670,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
-    /** 真的要抓包了才管证书：有 root 的设备走 root 直读，根本到不了这儿 */
-    /** Android 只允许「设了锁屏密码」的设备安装 CA —— 这就是很多人看到「安装失败」的原因 */
-    private boolean deviceSecured() {
-        try {
-            android.app.KeyguardManager keyguardManager = (android.app.KeyguardManager) getSystemService("keyguard");
-            return keyguardManager == null || keyguardManager.isDeviceSecure();
-        } catch (Throwable unused) {
-            return true;
-        }
-    }
-
-    private void ensureCaForSniff() {
-        if (isCaInstalled() || CA_ASKED) {
-            return;
-        }
-        CA_ASKED = true;
-        log("⚠ 抓包要那张自签证书（只有「没有 root」的设备才需要）—— 弹一次系统安装界面，装不上也不影响 root 直读");
-        log("   [体检] 证书：" + (isCaInstalled() ? "已装 ✅" : "未装 ❌") + " · 锁屏密码：" + (deviceSecured() ? "有 ✅" : "没有 ❌（没锁屏装不了 CA）"));
-        installCa();
-    }
-
     private void startSniff() {
-        ensureCaForSniff();
         Intent intent;
         log("");
         log("--- 开始抓取身份 ---");
@@ -5349,27 +5842,44 @@ public class MainActivity extends Activity implements Ledao.Log {
     private void toggleDrawer() {
         boolean z = this.drawerOpen;
         this.drawerOpen = !z;
-        View view = this.scrim;
-        if (view != null) {
-            view.setVisibility(!z ? 0 : 8);
-        }
-        View view2 = this.drawerHolder;
-        if (view2 == null) {
-            return;
-        }
+        final View scrimView = this.scrim;
+        final View holder = this.drawerHolder;
+        int offX = this.drawerW + dp(24);
         if (!this.drawerOpen) {
-            view2.animate().translationX(-this.drawerW).setDuration(170L).withEndAction(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda76
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m122lambda$toggleDrawer$0$comledaotesterMainActivity();
-                }
-            }).start();
+            if (scrimView != null) {
+                scrimView.animate().alpha(0.0f).setDuration(190L).withEndAction(new Runnable() {
+                    @Override // java.lang.Runnable
+                    public final void run() {
+                        scrimView.setVisibility(8);
+                        scrimView.setAlpha(1.0f);
+                    }
+                }).start();
+            }
+            if (holder == null) {
+                return;
+            }
+            holder.animate().translationX(-offX).setDuration(220L)
+                    .setInterpolator(new DecelerateInterpolator(1.6f)).withEndAction(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda76
+                        @Override // java.lang.Runnable
+                        public final void run() {
+                            MainActivity.this.m122lambda$toggleDrawer$0$comledaotesterMainActivity();
+                        }
+                    }).start();
             return;
         }
         refreshUpdTip();
-        this.drawerHolder.setVisibility(0);
-        this.drawerHolder.setTranslationX(-this.drawerW);
-        this.drawerHolder.animate().translationX(0.0f).setDuration(200L).start();
+        if (scrimView != null) {
+            scrimView.setVisibility(0);
+            scrimView.setAlpha(0.0f);
+            scrimView.animate().alpha(1.0f).setDuration(220L).start();
+        }
+        if (holder == null) {
+            return;
+        }
+        holder.setVisibility(0);
+        holder.setTranslationX(-offX);
+        holder.animate().translationX(0.0f).setDuration(280L)
+                .setInterpolator(new DecelerateInterpolator(1.7f)).start();
     }
 
     private void toggleRun() {
@@ -5402,6 +5912,21 @@ public class MainActivity extends Activity implements Ledao.Log {
             }
             updateFaceUploadBtn();
             return;
+        }
+        /* ★ v5.0.29：支付宝核验不需要本地照片，两个旧槽按钮只作说明 */
+        try {
+            SchoolRule frz = SchoolRule.loadFaceEvidence(this);
+            if (frz != null && frz.faceAlipay()) {
+                Button[] arrz = new Button[]{this.btnFacePre, this.btnFaceMid};
+                for (Button b : arrz) {
+                    if (b == null) continue;
+                    b.setText("🧑 刷脸 · 支付宝核验（无需本地照片）");
+                    paintBtn(b, AppPrefs.hex(Q.SKY));
+                }
+                updateFaceUploadBtn();
+                return;
+            }
+        } catch (Throwable ignoreAlipay) {
         }
         String str = "";
         boolean facePhotosSame = facePhotosSame();
@@ -5446,21 +5971,26 @@ public class MainActivity extends Activity implements Ledao.Log {
             java.util.List<FaceSlots.Slot> slots = FaceSlots.plan(r);
             if (!faceOn()) {
                 this.btnFaceUpload.setText(SchoolRule.faceRegisteredCached(this)
-                        ? "🧑  人脸上传 · 本场不扫" : "🧑  人脸上传 · 本校未注册");
+                        ? "人脸上传 · 本场不扫" : "人脸上传 · 本校未注册");
                 paintBtn(this.btnFaceUpload, AppPrefs.hex(Q.GRAY));
                 return;
             }
+            if (r != null && r.faceAlipay()) {
+                this.btnFaceUpload.setText("刷脸 · 支付宝核验（免本地照片）");
+                paintBtn(this.btnFaceUpload, AppPrefs.hex(Q.SKY));
+                return;
+            }
             if (slots.isEmpty()) {
-                this.btnFaceUpload.setText("🧑  人脸上传 · 等规则（先提取令牌）");
+                this.btnFaceUpload.setText("人脸上传 · 等规则（先提取令牌）");
                 paintBtn(this.btnFaceUpload, AppPrefs.hex(Q.GRAY));
                 return;
             }
             int have = FaceSlots.haveCount(this, slots);
             boolean ok = have == slots.size();
-            this.btnFaceUpload.setText("🧑  人脸上传 · " + have + "/" + slots.size() + (ok ? " ✅" : ""));
-            paintBtn(this.btnFaceUpload, AppPrefs.hex(ok ? Q.MINT : Q.LEMON));
+            this.btnFaceUpload.setText("人脸上传 · " + have + "/" + slots.size() + (ok ? " · 已完成" : ""));
+            paintBtn(this.btnFaceUpload, AppPrefs.hex(ok ? Q.SKY : Q.GRAY));
         } catch (Throwable unused) {
-            this.btnFaceUpload.setText("🧑  人脸上传");
+            this.btnFaceUpload.setText("人脸上传");
         }
     }
 
@@ -5473,23 +6003,168 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
+    /** ★ v5.0.28（1.5）：刷新首页「切换跑区」按钮（规则里有 2 条及以上跑区才显示） */
+    private void updateZoneBtn() {
+        if (this.btnZone == null) {
+            return;
+        }
+        try {
+            SchoolRule r = SchoolRule.loadFaceEvidence(this);
+            if (r == null || r.zoneIds.size() <= 1) {
+                this.btnZone.setVisibility(View.GONE);
+                return;
+            }
+            this.btnZone.setVisibility(View.VISIBLE);
+            String cur = r.zoneName.length() > 0 ? r.zoneName : ("id " + r.zoneId);
+            this.btnZone.setText("切换跑区 · 当前：" + cur + "（共 " + r.zoneIds.size() + " 个）");
+            paintBtn(this.btnZone, AppPrefs.hex(Q.SKY));
+        } catch (Throwable ignored) {
+            this.btnZone.setVisibility(View.GONE);
+        }
+    }
+
+    /** 弹出跑区列表（数据来自 beforeRunV260.run_zone_list / GetAllZone 缓存），点一个就切 */
+    private void showZoneDialog() {
+        if (RUN_ACTIVE) {
+            Toast.makeText(this, "跑步进行中，不能切换跑区", 0).show();
+            return;
+        }
+        final SchoolRule r = SchoolRule.loadFaceEvidence(this);
+        if (r == null || r.zoneIds.isEmpty()) {
+            Toast.makeText(this, "还没拿到跑区列表，先点「📲 提取令牌」", 0).show();
+            return;
+        }
+        if (r.zoneIds.size() <= 1) {
+            Toast.makeText(this, "本校本次只有 1 个跑区，无需切换", 0).show();
+            return;
+        }
+        String[] items = new String[r.zoneIds.size()];
+        int checked = 0;
+        for (int i = 0; i < items.length; i++) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(r.zoneNames.size() > i && r.zoneNames.get(i).length() > 0
+                    ? r.zoneNames.get(i) : ("跑区 id " + r.zoneIds.get(i)));
+            if (r.zoneDefault.size() > i && r.zoneDefault.get(i).booleanValue()) sb.append(" · 默认");
+            if (r.zoneIds.get(i).equals(r.zoneId)) {
+                sb.append(" · 当前");
+                checked = i;
+            }
+            items[i] = sb.toString();
+        }
+        final String[] ids = r.zoneIds.toArray(new String[0]);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("🏫 选择跑区（" + (r.schoolName.length() > 0 ? r.schoolName : "本校") + "）")
+                .setSingleChoiceItems(items, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (which < 0 || which >= ids.length) return;
+                        if (ids[which].equals(r.zoneId)) {
+                            Toast.makeText(MainActivity.this, "当前已经是这个跑区", 0).show();
+                            return;
+                        }
+                        switchZone(ids[which], which < r.zoneNames.size() ? r.zoneNames.get(which) : ids[which]);
+                    }
+                })
+                .setNegativeButton("取消", null);
+        AlertDialog dlg = b.create();
+        dlg.show();
+        Q.style(this, dlg);
+    }
+
+    /** 切跑区后台线程：RulePull.switchZone = Run/setRunZone + 重拉 beforeRunV260 */
+    private void switchZone(final String zid, final String zname) {
+        log("[跑区] 切换 → " + zname + "（id " + zid + "）：Run/setRunZone → 重新拉 beforeRunV260 / 点表 …");
+        if (this.btnZone != null) this.btnZone.setEnabled(false);
+        final String ident = getSharedPreferences("ledao", 0).getString("ident", "");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final RulePull.Out out = RulePull.switchZone(MainActivity.this, ident, zid);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (btnZone != null) btnZone.setEnabled(true);
+                        if (out.rule != null) {
+                            for (String ln : out.rule.panel().split("\n")) {
+                                log(ln);
+                            }
+                        }
+                        if (out.ok()) {
+                            log("[跑区] ✅ " + out.msg + "；旧的路线/必过点已作废，请重新规划路线");
+                            sketchPath = null;
+                            planPath = null;
+                            planKm = 0.0d;
+                            planPair = null;
+                            planIds = null;
+                            planCpN = null;
+                            planSeed = 0L;
+                            planDead = true;
+                            try { RouteStore.wipe(MainActivity.this); } catch (Throwable ignoredStore) { }
+                            applyRuleToUi();
+                            setStatus("✅ 已切换跑区：" + zname + "，请重新规划路线");
+                        } else {
+                            log("[跑区] ✗ " + out.msg);
+                            Toast.makeText(MainActivity.this, out.msg, 1).show();
+                            applyRuleToUi();
+                        }
+                    }
+                });
+            }
+        }, "ledao-zone").start();
+    }
+
+    /** 规则/跑区变化后刷新地图、跑区涂色、面板与按钮（主线程） */
+    private void applyRuleToUi() {
+        try {
+            Campus c = Campus.of(this);
+            this.campus = c;
+            if (this.map != null) {
+                if (c.has()) {
+                    Bitmap zoneBmp = c.zoneMask(96);
+                    if (zoneBmp != null) {
+                        double zoneDLon = (c.lonRight() - c.lonLeft()) / zoneBmp.getWidth();
+                        double zoneDLat = (c.latTop() - c.latBottom()) / zoneBmp.getHeight();
+                        this.map.setMask(zoneBmp, c.lonLeft(), c.latTop(), zoneDLon, zoneDLat);
+                    }
+                    this.map.setBlank(false);
+                    showMustOnly(c.cps);
+                    this.map.clearTrace();
+                    this.map.fitRoute();
+                } else {
+                    this.map.setBlank(true);
+                }
+            }
+            if (this.tvAutoInfo != null) applyMode();
+            if (this.tvIdentBrief != null) this.tvIdentBrief.setText(identStatusText());
+            if (this.tvLease != null) this.tvLease.setText(LeaseKeeper.statusLine(this));
+            updateFaceBtns();
+            updateFaceUploadBtn();
+            updateZoneBtn();
+            drawPreviewRoute();
+            refreshPlanInfo();
+        } catch (Throwable th) {
+            log("[跑区] 刷新界面失败：" + Err.one(th));
+        }
+    }
+
     private void updateMiniBtn() {
         if (this.btnMini == null) {
             return;
         }
         if (!MiniWindow.allowed(this)) {
-            this.btnMini.setText("📌  迷你小窗 · 还没给「悬浮窗」权限，点这里开");
+            this.btnMini.setText("迷你小窗 · 还没给「悬浮窗」权限，点这里开");
         } else if (MiniWindow.prefOn(this)) {
-            this.btnMini.setText("📌  迷你小窗 · 已就绪 ✅（点这里看说明 / 关掉）");
+            this.btnMini.setText("迷你小窗 · 已就绪（点这里看说明 / 关掉）");
         } else {
-            this.btnMini.setText("📌  迷你小窗 · 已关掉，点这里再打开");
+            this.btnMini.setText("迷你小窗 · 已关掉，点这里再打开");
         }
     }
 
     private void updateSniffBtn() {
         boolean listening = LocalProxy.listening();
-        this.btnSniff.setText(listening ? "⏹  停止提取" : "📲  提取令牌");
-        paintBtn(this.btnSniff, AppPrefs.hex(listening ? Q.DANGER : Q.SKY));
+        this.btnSniff.setText(listening ? "停止提取" : "提取令牌");
+        paintBtn(this.btnSniff, AppPrefs.hex(listening ? Q.DANGER : Q.CORAL));
     }
 
     private void useFaceOkPhoto(String str) {
@@ -5551,17 +6226,36 @@ public class MainActivity extends Activity implements Ledao.Log {
     }
 
     private void wipeFacePhotos(String str) {
-        String[] strArr = {SLOT_PRE, SLOT_MID};
         int i = 0;
-        for (int i2 = 0; i2 < 2; i2++) {
-            String str2 = strArr[i2];
-            File faceFile = faceFile(str2);
-            if (faceFile.exists() && faceFile.delete()) {
-                i++;
+        try {
+            /* ★ v5.0.28：按当前规则的全部槽位（跑前/跑中×N/跑后）删，并兜底清理 face_mid*.jpg / face_post.jpg */
+            java.util.List<FaceSlots.Slot> slots = FaceSlots.plan(SchoolRule.loadFaceEvidence(this));
+            java.util.HashSet<String> names = new java.util.HashSet<>();
+            for (int j = 0; j < slots.size(); j++) {
+                FaceSlots.Slot s = slots.get(j);
+                names.add(FaceSlots.fileName(s.key));
+                File f = FaceSlots.file(this, s.key);
+                if (f.exists() && f.delete()) i++;
+                new File(getFilesDir(), "face_" + s.key + "_ok.jpg").delete();
             }
-            new File(getFilesDir(), Ledao.faceOkName(str2)).delete();
-            faceOrigFile(str2).delete();
+            File[] all = getFilesDir().listFiles();
+            if (all != null) {
+                for (int j = 0; j < all.length; j++) {
+                    String n = all[j].getName();
+                    if (n != null && (n.startsWith("face_mid") || n.startsWith("face_post")
+                            || n.equals(Ledao.FACE_PRE_NAME) || n.equals(Ledao.FACE_OK_NAME))
+                            && !n.endsWith("_orig.jpg") && all[j].isFile()) {
+                        if (all[j].delete()) i++;
+                    }
+                }
+            }
+            new File(getFilesDir(), "face_ok.jpg").delete();
+        } catch (Throwable ignore) {
         }
+        faceFile(SLOT_PRE).delete();
+        faceFile(SLOT_MID).delete();
+        faceOrigFile(SLOT_PRE).delete();
+        faceOrigFile(SLOT_MID).delete();
         new File(getFilesDir(), "face_pick.tmp").delete();
         new File(getFilesDir(), "face_new.jpg").delete();
         new File(getFilesDir(), "face_pre_new.jpg").delete();
@@ -5571,7 +6265,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
         boolean z = FACE_ARCHIVED_THIS_RUN;
         FACE_ARCHIVED_THIS_RUN = false;
-        log("🧑 " + str + "：两张人脸照片已删除（" + i + " 个文件，含备份） —— 下一场要重新传两张新的" + (z ? "；查重库里另留了一份，最多 10 天、过期自动删（只用来查重，不上传）" : ""));
+        log("🧑 " + str + "：本场人脸照片已删除（" + i + " 个文件，含备份） —— 下一场按规则重新上传" + (z ? "；查重库里另留了一份，最多 10 天、过期自动删（只用来查重，不上传）" : ""));
         MainActivity mainActivity = LIVE != null ? LIVE : this;
         Handler handler = this.ui;
         Objects.requireNonNull(mainActivity);
@@ -5641,205 +6335,6 @@ public class MainActivity extends Activity implements Ledao.Log {
         log("   " + MiniWindow.termLine());
         log("   悬浮窗权限=" + (MiniWindow.allowed(this) ? "有" : "没有") + "  切走自动缩窗=" + (MiniWindow.prefOn(this) ? "开" : "关") + "  现在在屏幕上=" + (MiniWindow.shown() ? "是" : "不是") + "  在不在跑=" + (RUN_ACTIVE ? "在跑" : "没跑") + "  前台服务=" + (SniffGuard.alive ? "在跑" : "没起") + "  屏幕常亮=" + (keepScreenOn() ? "锁着" : "没锁"));
         Toast.makeText(this, "已写进日志", 0).show();
-    }
-
-    /* renamed from: lambda$autoExtract$0$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m18lambda$autoExtract$0$comledaotesterMainActivity(String str) {
-        String str2;
-        String str3;
-        String str4;
-        String str5;
-        String str6;
-        if (!Identity.hasRoot()) {
-            this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda36
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m19lambda$autoExtract$1$comledaotesterMainActivity();
-                }
-            });
-            return;
-        }
-        try {
-            this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda37
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m20lambda$autoExtract$2$comledaotesterMainActivity();
-                }
-            });
-            Identity extract = Identity.extract(this);
-            if (extract.uid.length() == 0) {
-                this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda38
-                    @Override // java.lang.Runnable
-                    public final void run() {
-                        MainActivity.this.m21lambda$autoExtract$3$comledaotesterMainActivity();
-                    }
-                });
-                return;
-            }
-            Ledao ledao = new Ledao(this);
-            TreeMap treeMap = new TreeMap();
-            treeMap.put("uid", extract.uid);
-            String devidFrom = devidFrom(str);
-            if (devidFrom.length() != 36 && this.ledao != null && (str6 = this.ledao.ident().get("mobileDeviceId")) != null && str6.length() == 36) {
-                devidFrom = str6;
-            }
-            if (devidFrom.length() != 36) {
-                this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda39
-                    @Override // java.lang.Runnable
-                    public final void run() {
-                        MainActivity.this.m22lambda$autoExtract$4$comledaotesterMainActivity();
-                    }
-                });
-                devidFrom = RealId.harvest(this, this);
-                if (devidFrom.length() != 36) {
-                    devidFrom = extract.deviceId;
-                    if (devidFrom.length() == 36) {
-                        final String devidFinal = devidFrom;
-                        this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda40
-                            @Override // java.lang.Runnable
-                            public final void run() {
-                                MainActivity.this.m23lambda$autoExtract$5$comledaotesterMainActivity(devidFinal);
-                            }
-                        });
-                    }
-                }
-            }
-            if (devidFrom.length() == 36) {
-                treeMap.put("mobileDeviceId", devidFrom);
-            }
-            treeMap.put("school_id", extract.schoolId);
-            if (extract.studentNum.length() > 0) {
-                treeMap.put("student_num", extract.studentNum);
-            }
-            ledao.applyIdentity(treeMap);
-            Iterator<String> it = extract.tokens.iterator();
-            while (true) {
-                str2 = null;
-                if (!it.hasNext()) {
-                    break;
-                }
-                String next = it.next();
-                ledao.ident().put("token", next);
-                ledao.ident().put("access_token", next);
-                // ★ 换掉 User/User：不带 id 参数它**永远**回 {"status":0,"info":"参数错误"}，
-                //   拿它体检等于每次都判「令牌作废」。用 beforeRunV260（跑步三步走第一步）。
-                if (ledao.callReadOnly("Run2/beforeRunV260", null, 2, true).optInt("status") == 1) {
-                    str2 = next;
-                    break;
-                }
-            }
-            String str7 = "";
-            if (str2 == null) {
-                Iterator<String> it2 = extract.refreshTokens.iterator();
-                while (it2.hasNext()) {
-                    ledao.ident().put("refresh_token", it2.next());
-                    JSONObject refreshToken = ledao.refreshToken();
-                    if (refreshToken != null && refreshToken.optInt("status") == 1) {
-                        str2 = ledao.ident().get("token");
-                        str3 = ledao.ident().get("refresh_token");
-                        break;
-                    }
-                }
-            }
-            str3 = "";
-            if (str2 == null) {
-                this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda41
-                    @Override // java.lang.Runnable
-                    public final void run() {
-                        MainActivity.this.m24lambda$autoExtract$6$comledaotesterMainActivity();
-                    }
-                });
-                return;
-            }
-            if (str3.length() == 0 && extract.refreshTokens.size() > 0) {
-                str3 = extract.refreshTokens.get(0);
-            }
-            String str8 = extract.uid;
-            if (str3.length() > 0) {
-                str4 = "&refresh_token=" + str3;
-            } else {
-                str4 = "";
-            }
-            String str9 = extract.schoolId;
-            if (extract.studentNum.length() > 0) {
-                str5 = "&student_num=" + extract.studentNum;
-            } else {
-                str5 = "";
-            }
-            if (devidFrom.length() == 36) {
-                str7 = "&mobileDeviceId=" + devidFrom;
-            }
-            final String str10 = "uid=" + str8 + "&token=" + str2 + str4 + "&school_id=" + str9 + str5 + str7;
-            this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda42
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m25lambda$autoExtract$7$comledaotesterMainActivity(str10);
-                }
-            });
-        } catch (Exception e) {
-            this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda43
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m26lambda$autoExtract$8$comledaotesterMainActivity(e);
-                }
-            });
-        }
-    }
-
-    /* renamed from: lambda$autoExtract$1$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m19lambda$autoExtract$1$comledaotesterMainActivity() {
-        log("   本机无 root —— 走「本地代理抓取」方式");
-        log("   " + Identity.rootDiagnosis());
-        startSniff();
-    }
-
-    /* renamed from: lambda$autoExtract$2$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m20lambda$autoExtract$2$comledaotesterMainActivity() {
-        log("   检测到 root —— 直接读步道乐跑的数据文件…");
-    }
-
-    /* renamed from: lambda$autoExtract$3$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m21lambda$autoExtract$3$comledaotesterMainActivity() {
-        log("   root 读取没拿到 uid —— 改用抓包方式");
-        startSniff();
-    }
-
-    /* renamed from: lambda$autoExtract$4$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m22lambda$autoExtract$4$comledaotesterMainActivity() {
-        log("   身份里没有 mobileDeviceId —— 载入步道乐跑现场取一个…");
-    }
-
-    /* renamed from: lambda$autoExtract$5$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m23lambda$autoExtract$5$comledaotesterMainActivity(String str) {
-        log("   ⚠ 现场没取到，退回 .system_id.log 兜底值 " + str + "（真机请求里出现 0 次，多半不认）");
-    }
-
-    /* renamed from: lambda$autoExtract$6$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m24lambda$autoExtract$6$comledaotesterMainActivity() {
-        log("   root 里的令牌都失效了 —— 改用抓包方式");
-        startSniff();
-    }
-
-    /* renamed from: lambda$autoExtract$7$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m25lambda$autoExtract$7$comledaotesterMainActivity(String str) {
-        this.identCache = str;
-        persistIdentCache();
-        // ★ TokenLease：记下「这次提取成功」的时刻（主动续期的基准点）
-        TokenLease.noteExtract();
-        log("   [令牌] " + TokenLease.statusLine());
-        refreshIdentBox();
-        log("   ✅ root 提取成功（uid 等身份内容按用户要求不打进日志）");
-        setStatus("✅ 身份已就绪");
-        if (this.pendingAutorun) {
-            this.pendingAutorun = false;
-            startRun();
-        }
-    }
-
-    /* renamed from: lambda$autoExtract$8$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m26lambda$autoExtract$8$comledaotesterMainActivity(Exception exc) {
-        log("   root 提取异常（" + String.valueOf(exc) + "）—— 改用抓包方式");
-        startSniff();
     }
 
     /* renamed from: lambda$buildDrawer$0$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -5991,7 +6486,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         if (LocalProxy.listening()) {
             stopSniff("用户手动停止");
         } else {
-            m59lambda$captureRealId$2$comledaotesterMainActivity(false);
+            startExtract(false);
         }
     }
 
@@ -6010,11 +6505,6 @@ public class MainActivity extends Activity implements Ledao.Log {
         } catch (Throwable unused) {
         }
         this.tvLog.setText("");
-    }
-
-    /* renamed from: lambda$buildUI$2$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m49lambda$buildUI$2$comledaotesterMainActivity(View view) {
-        captureRealId(false);
     }
 
     /* renamed from: lambda$buildUI$3$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6062,84 +6552,6 @@ public class MainActivity extends Activity implements Ledao.Log {
             CampusMapView campusMapView = this.map;
             campusMapView.animateTo(campusMapView.getCurLat(), this.map.getCurLon(), 18.0d);
         }
-    }
-
-    /* renamed from: lambda$captureRealId$0$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m57lambda$captureRealId$0$comledaotesterMainActivity(final boolean z) {
-        final RealId.Result capture = RealId.capture(this, true, this);
-        this.ui.post(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda33
-            @Override // java.lang.Runnable
-            public final void run() {
-                MainActivity.this.m58lambda$captureRealId$1$comledaotesterMainActivity(capture, z);
-            }
-        });
-    }
-
-    /* renamed from: lambda$captureRealId$1$com-ledao-tester-MainActivity, reason: not valid java name */
-    /* synthetic */ void m58lambda$captureRealId$1$comledaotesterMainActivity(RealId.Result result, final boolean z) {
-        if (!result.trusted()) {
-            if (result.ok()) {
-                log("   ⚠ 只在 files/shared_prefs 里找到一个「像设备号但不是」的值 —— **不采用**，身份保持原样");
-            }
-            if (z && !Identity.hasRoot()) {
-                String readDeviceId = readDeviceId();
-                if (devidFrom(this.identCache).length() != 36 && readDeviceId.length() == 36) {
-                    setIdentField("mobileDeviceId", readDeviceId);
-                    log("   ⚠ 没有 root，退回 .system_id.log 兜底设备号（真机请求里出现 0 次，多半不认）");
-                    setStatus("⚠ 用的是兜底设备号");
-                    this.pendingAutorun = true;
-                    this.ui.postDelayed(new MainActivity$$ExternalSyntheticLambda24(this), 300L);
-                    return;
-                }
-            }
-            /* ★ 这条是「root 直读」的路：Magisk 的 SuList 把助手挡住时它一定失败
-               （日志原文：进程里 su 不存在、magisk 挂载数 0）。
-               不能就停在这儿 —— VPN 抓包那条路根本不需要 root，一样能把身份取回来。 */
-            boolean haveDev = devidFrom(this.identCache).length() == 36;
-            log(haveDev
-                    ? "   ⚠ root 这条拿不到设备号 —— 但身份里已经有 36 位设备号了，直接改用 VPN 抓包取令牌"
-                    : "   ⚠ root 这条走不通（多半是 Magisk SuList / 没给 root）—— 自动改用 VPN 抓包（这条不需要 root）");
-            setStatus("⏳ root 不可用，改用 VPN 抓包…");
-            this.pendingAutorun = z;
-            this.ui.postDelayed(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda24
-                @Override // java.lang.Runnable
-                public final void run() {
-                    MainActivity.this.m59lambda$captureRealId$2$comledaotesterMainActivity(z);
-                }
-            }, 300L);
-            return;
-        }
-        String str = this.identCache;
-        if (str == null) {
-            str = "";
-        }
-        String str2 = null;
-        for (String str3 : str.split("[&\\n]")) {
-            int indexOf = str3.indexOf(61);
-            if (indexOf > 0 && "mobileDeviceId".equals(str3.substring(0, indexOf).trim())) {
-                str2 = str3.substring(indexOf + 1).trim();
-            }
-        }
-        setIdentField("mobileDeviceId", result.id);
-        if (str2 != null && str2.length() == 36 && !str2.equals(result.id)) {
-            log("   ⚠ 身份里的设备号与现场取到的不一致，已按现场那份更新");
-        }
-        setStatus("✅ 身份已就绪");
-        log("   → 重新提取一次身份（取回它刚刷过的那份令牌）");
-        if (z) {
-            try {
-                Intent intent = new Intent(this, (Class<?>) MainActivity.class);
-                intent.addFlags(131072);
-                startActivity(intent);
-            } catch (Throwable unused) {
-            }
-        }
-        this.ui.postDelayed(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda64
-            @Override // java.lang.Runnable
-            public final void run() {
-                MainActivity.this.m59lambda$captureRealId$2$comledaotesterMainActivity(z);
-            }
-        }, 300L);
     }
 
     /* renamed from: lambda$faceBtn$0$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6191,12 +6603,12 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     /* renamed from: lambda$handleIntent$3$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m69lambda$handleIntent$3$comledaotesterMainActivity() {
-        m59lambda$captureRealId$2$comledaotesterMainActivity(false);
+        startExtract(false);
     }
 
     /* renamed from: lambda$handleIntent$4$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m70lambda$handleIntent$4$comledaotesterMainActivity(Intent intent) {
-        captureRealId(intent.getBooleanExtra("thenrun", false));
+        startExtract(intent.getBooleanExtra("thenrun", false));
     }
 
     /* renamed from: lambda$installFacePhoto$0$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6300,17 +6712,27 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     /* renamed from: lambda$maybeAutoOpenLedao$0$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m74lambda$maybeAutoOpenLedao$0$comledaotesterMainActivity() {
-        if (LocalProxy.listening()) {
-            log("→ 自动打开步道乐跑，停留 22 秒…（开屏广告要滑掉就滑掉它）");
-            if (reopenLedao()) {
-                this.ui.postDelayed(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda31
-                    @Override // java.lang.Runnable
-                    public final void run() {
-                        MainActivity.this.m75lambda$maybeAutoOpenLedao$1$comledaotesterMainActivity();
-                    }
-                }, LEDAO_DWELL_MS);
-            }
+        if (!LocalProxy.listening()) {
+            return;
         }
+        /* ★ v5.0.25：要打开本体了 —— 还锁着就先解锁（普通手机设了设备所有者 / 已 root 都能自动解） */
+        AutoLock.unlockThen(this, new Runnable() {
+            @Override
+            public void run() {
+                if (!LocalProxy.listening()) {
+                    return;
+                }
+                log("→ 自动打开步道乐跑，停留 22 秒…（开屏广告要滑掉就滑掉它）");
+                if (reopenLedao()) {
+                    MainActivity.this.ui.postDelayed(new Runnable() { // from class: com.ledao.univ.MainActivity$$ExternalSyntheticLambda31
+                        @Override // java.lang.Runnable
+                        public final void run() {
+                            MainActivity.this.m75lambda$maybeAutoOpenLedao$1$comledaotesterMainActivity();
+                        }
+                    }, LEDAO_DWELL_MS);
+                }
+            }
+        });
     }
 
     /* renamed from: lambda$maybeAutoOpenLedao$1$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6332,10 +6754,15 @@ public class MainActivity extends Activity implements Ledao.Log {
 
     /* renamed from: lambda$maybeAutoOpenLedao$2$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m76lambda$maybeAutoOpenLedao$2$comledaotesterMainActivity() {
-        if (this.sniffKv.containsKey("uid") && this.sniffKv.containsKey("token")) {
+        boolean full;
+        synchronized (this.sniffKv) {
+            full = this.sniffKv.containsKey("uid") && this.sniffKv.containsKey("token")
+                    && this.sniffKv.containsKey("refresh_token");
+        }
+        if (full) {
             log("✅ 身份已抓回（内容按用户要求不打进日志）");
         } else {
-            log("⚠ 还没抓到 —— 请手动切到步道乐跑点两个页签再回来");
+            log("⚠ 还没抓到续期令牌 —— 步道乐跑可能没登录 / 账号已在其他手机登录被顶成 102；在步道乐跑重新登录后再点一次「📲 提取令牌」");
         }
     }
 
@@ -6417,6 +6844,17 @@ public class MainActivity extends Activity implements Ledao.Log {
         identityReadyAt = now;
         log("");
         log("★★★ 身份已就绪（" + str + "）—— " + Ledao.identChecklist(this.identCache));
+        /* ★ v5.0.27：换学校/换账号 → 旧校规则缓存、点表、刷脸槽位当场作废，不串校 */
+        try {
+            boolean switched = SchoolRule.onIdentityMaybeChanged(this, this.identCache);
+            if (switched) {
+                log("   [规则] 学校/账号变化 → 已清掉旧的学校规则缓存与刷脸槽位（马上重新实拉新校规则）");
+            }
+        } catch (Throwable unusedRule) {
+        }
+        /* ★ v5.0.46：新身份到手 → 登录态先标绿（后面续期验证若 102 会由 Ledao.call 标红） */
+        TokenLease.markAlive("提取到新令牌");
+        refreshLoginStateBox();
         /* 每次拿到身份都重新拉一次本校规则（抓包完成后也会走到这里） */
         termFetchedAt = 0L;
         refreshTermStats("身份就绪");
@@ -6424,13 +6862,32 @@ public class MainActivity extends Activity implements Ledao.Log {
             containsKey = this.sniffKv.containsKey("refresh_token");
         }
         log("    身份内容按用户要求不打进日志；续期令牌=".concat(containsKey ? "有 ✅" : "无 ⚠"));
+        /* ★ v5.0.38：noteExtract 挪到续期验证成功后再记 —— 抓到的若是旧令牌（验证 102）不再显示「刚提取」 */
+        log("   [令牌] " + TokenLease.statusLine());
+        try {
+            LeaseKeeper.notifyStateChanged(this);
+            refreshLeaseBox();
+        } catch (Throwable unused) {
+        }
         setStatus(z ? "✅ 身份已就绪，马上开跑" : "✅ 身份已就绪");
+        /* ★ v5.0.25：提取完先验证一次续期 —— 能续就自动锁死步道乐跑（防误触顶号），续不了就不锁。
+           自动开跑那条路（z=true）由 m85 在 stopSniff 之后做验证，验证完再开跑。 */
+        if (!z) {
+            AutoLock.verifyThenLock(this, "提取完成", 1200L, null);
+        }
     }
 
     /* renamed from: lambda$onIdentityReady$1$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m85lambda$onIdentityReady$1$comledaotesterMainActivity() {
         stopSniff("身份已更新，准备开跑");
-        this.ui.postDelayed(new MainActivity$$ExternalSyntheticLambda24(this), 900L);
+        /* ★ v5.0.25：先验证一次续期（能续 → 自动锁死步道乐跑；不能续 → 不锁），验证完再开跑。
+           开跑时 startRun() 会重新从 SP 读最新一份 ident（验证成功时已经轮换并落盘）。 */
+        AutoLock.verifyThenLock(this, "提取完成（准备开跑）", 200L, new Runnable() {
+            @Override
+            public void run() {
+                MainActivity.this.ui.postDelayed(new MainActivity$$ExternalSyntheticLambda24(MainActivity.this), 300L);
+            }
+        });
     }
 
     /* renamed from: lambda$onKeyPoints$0$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6571,6 +7028,29 @@ public class MainActivity extends Activity implements Ledao.Log {
                     i = -1;
                 }
                 onTermStats(i, optJSONObject.has("total_num") ? optJSONObject.optInt("total_num", -1) : -1);
+                /* ★ v5.0.46：累计条数 / 总里程 / 本周里程（beforeRunV260 回包自带） */
+                try {
+                    String tl = optJSONObject.optString("total_log_num", "").trim();
+                    String td = optJSONObject.optString("total_distance", "").trim();
+                    String wk = "";
+                    JSONObject wd = optJSONObject.optJSONObject("weekData");
+                    if (wd != null) {
+                        wk = wd.optString("total", "").trim();
+                    }
+                    StringBuilder eb = new StringBuilder();
+                    if (td.length() > 0) eb.append("本学期 ").append(td).append(" km");
+                    if (tl.length() > 0) {
+                        if (eb.length() > 0) eb.append(" · ");
+                        eb.append("累计 ").append(tl).append(" 条");
+                    }
+                    if (wk.length() > 0) {
+                        if (eb.length() > 0) eb.append(" · ");
+                        eb.append("本周 ").append(wk).append(" km");
+                    }
+                    statExtra = eb.toString();
+                } catch (Throwable unusedExtra) {
+                    statExtra = "";
+                }
                 try {
                     SchoolRule sr = SchoolRule.parse(optJSONObject);
                     /* 带刷脸三个值的就是实拉证据 → 连证据一起存；不带就只刷面板，别把旧证据盖掉 */
@@ -6584,6 +7064,37 @@ public class MainActivity extends Activity implements Ledao.Log {
                         log(ruleLine);
                     }
                     log("[规则] 已记住本校规则，换学校只要重新提取一次令牌");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateZoneBtn();
+                            updateFaceUploadBtn();
+                            updateFaceBtns();
+                            refreshTermBox();
+                            if (tvIdentBrief != null) tvIdentBrief.setText(identStatusText());
+                            /* ★ v5.0.46：令牌一生效、规则一拿到就立刻刷新主页面地图（之前只刷按钮不刷地图） */
+                            try {
+                                routeOpen = true;
+                                applyRouteOpen();
+                                applyRuleToUi();
+                                if (map != null) {
+                                    map.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try {
+                                                map.fitRoute();
+                                                map.invalidate();
+                                                drawPreviewRoute();
+                                            } catch (Throwable unused) {
+                                            }
+                                        }
+                                    });
+                                }
+                            } catch (Throwable mapErr) {
+                                log("[地图] 规则更新后刷新失败：" + Err.one(mapErr));
+                            }
+                        }
+                    });
                 } catch (Throwable ruleErr) {
                     log("[规则] 解析失败（不影响跑步）：" + Err.one(ruleErr));
                 }
@@ -6618,6 +7129,12 @@ public class MainActivity extends Activity implements Ledao.Log {
                     log(ruleLine);
                 }
                 log("[规则] 实时规则这次没拿到 → 继续用上次实拉的那份（含服务端回的刷脸值），不用内置兜底覆盖");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateZoneBtn();
+                    }
+                });
                 return;
             }
             SchoolRule fb = SchoolRule.loadFallback(this);
@@ -6629,7 +7146,14 @@ public class MainActivity extends Activity implements Ledao.Log {
             for (String ruleLine : fb.panel().split("\n")) {
                 log(ruleLine);
             }
-            log("[规则] 实时规则没拿到（原因看上面 status 那一行）→ 已用内置兜底规则（同校、上次实测数据），跑区/打卡点/刷脸照常显示");
+            log("⚠ [规则] 实时规则没拿到（原因看上面 status 那一行）→ 只显示「内置默认（非实拉）」；没有跑区/打卡点/刷脸证据，不能起跑，请重新提取令牌");
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    updateZoneBtn();
+                    if (tvIdentBrief != null) tvIdentBrief.setText(identStatusText());
+                }
+            });
         } catch (Throwable th) {
             log("[规则] 兜底也失败（不影响跑步）：" + Err.one(th));
         }
@@ -6777,12 +7301,13 @@ public class MainActivity extends Activity implements Ledao.Log {
         TextView textView = this.tvStatus;
         if (textView != null) {
             textView.setText(str);
+            styleStatusNote(textView, str);
         }
     }
 
     /* renamed from: lambda$showDupFaceDialog$0$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m112lambda$showDupFaceDialog$0$comledaotesterMainActivity(String str, DialogInterface dialogInterface, int i) {
-        pickFacePhoto(str);
+        openFaceUpload();
     }
 
     /* renamed from: lambda$showSameFaceDialog$0$com-ledao-tester-MainActivity, reason: not valid java name */
@@ -6797,7 +7322,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         Runnable runnable;
         long currentTimeMillis = 0L;
         File findSame = null;
-        File findSame2 = null;
+        String dupSlotKey = "";
         RUN_ACTIVE = true;
         RUN_LEDAO = ledao;
         try {
@@ -6832,8 +7357,19 @@ public class MainActivity extends Activity implements Ledao.Log {
                 if (!faceOn()) {
                     logFace("🧑 服务端说本校没有刷脸服务 —— 这一场不查人脸查重、不传任何人脸照");
                 } else {
-                    findSame = FaceVault.findSame(getFilesDir(), faceFile(SLOT_PRE), currentTimeMillis);
-                    findSame2 = findSame != null ? null : FaceVault.findSame(getFilesDir(), faceFile(SLOT_MID), currentTimeMillis);
+                    /* ★ v5.0.28（1.6）：按规则的全部槽位（跑前 / 跑中×N / 跑后）查重 */
+                    java.util.List<FaceSlots.Slot> slots = FaceSlots.plan(SchoolRule.loadFaceEvidence(this));
+                    for (int fi = 0; fi < slots.size(); fi++) {
+                        FaceSlots.Slot fs = slots.get(fi);
+                        File ff = FaceSlots.file(this, fs.key);
+                        if (!ff.isFile() || ff.length() == 0) continue;
+                        File hit = FaceVault.findSame(getFilesDir(), ff, currentTimeMillis);
+                        if (hit != null) {
+                            findSame = hit;
+                            dupSlotKey = fs.key;
+                            break;
+                        }
+                    }
                 }
             } catch (Throwable unused2) {
                 return;
@@ -6881,8 +7417,10 @@ public class MainActivity extends Activity implements Ledao.Log {
             } finally {
             }
         }
-        if (findSame == null && findSame2 == null) {
-            log("🗂 起跑查重：留存库里最近 10 天共 " + FaceVault.count(getFilesDir(), currentTimeMillis) + " 张，跑前 / 跑中这两张都没重复 ✅（耗时 " + (System.currentTimeMillis() - currentTimeMillis) + " ms）");
+        if (findSame == null) {
+            log("🗂 起跑查重：留存库里最近 10 天共 " + FaceVault.count(getFilesDir(), currentTimeMillis)
+                    + " 张，本场全部人脸槽（跑前 / 途中 / 跑后）都没重复 ✅（耗时 "
+                    + (System.currentTimeMillis() - currentTimeMillis) + " ms）");
             if (prepareSession(ledao)) {
                 persistIdent(ledao);
                 MiniWindow.setTickSec(TICK_SEC);
@@ -6965,13 +7503,10 @@ public class MainActivity extends Activity implements Ledao.Log {
                每次都额外弹一句「起跑查重撞上了（留存库 0 张）」，白挨一次误报。 */
             return;
         }
-        final String str = SLOT_MID;
-        if (findSame == null) {
-            findSame = findSame2;
-        }
+        final String str = dupSlotKey.length() > 0 ? dupSlotKey : SLOT_PRE;
         final String when = FaceVault.when(findSame);
         final int count = FaceVault.count(getFilesDir(), currentTimeMillis);
-        log("⚠ 起跑查重撞上了：「" + slotLabel(str) + "」这张和留存库里 " + when + " 那一场留的是同一张 —— 本场**不开跑**");
+        log("⚠ 起跑查重撞上了：「" + slotNameOf(str) + "」这张和留存库里 " + when + " 那一场留的是同一张 —— 本场**不开跑**");
         StringBuilder sb = new StringBuilder();
         sb.append("   留存库（最近 10 天，共 ");
         sb.append(count);
@@ -7024,6 +7559,8 @@ public class MainActivity extends Activity implements Ledao.Log {
         RUN_LEDAO = null;
         setRunBtn(false);
         log("");
+        int deadCode = (str != null && str.contains("101") && !str.contains("102")) ? 101 : 102;
+        TokenLease.markDead(deadCode, "开跑时令牌失效");
         log("⚠ 手上的令牌已作废（" + str + "）");
         log("   → 请按下面三步走：① 打开一次步道乐跑（进到首页就行）  ② 切回来点「📲 提取令牌」  ③ 再点「▶ 开始跑步」");
         setStatus("❌ 令牌失效了 —— 请按弹窗里的三步重新取一次身份");
@@ -7091,7 +7628,7 @@ public class MainActivity extends Activity implements Ledao.Log {
                     }
                 }
                 log(String.format(Locale.CHINA,
-                        "[路线] ✅ 这一场成功 → 当场作废：%.2f 公里 · 报点 %s（下一场必须重新画线、换打卡点）",
+                        "[路线] ✅ 这一场成功 → 当场作废：%.2f 公里 · 报点 %s（下一场需重新画线；同点/同线也可以）",
                         Double.valueOf(this.planKm), psb.length() == 0 ? "（无）" : psb.toString()));
             } catch (Throwable th) {
                 log("[路线] 记「已用」失败：" + Err.one(th));
@@ -7155,11 +7692,18 @@ public class MainActivity extends Activity implements Ledao.Log {
         netSelfCheck("抓包收尾");
         updateSniffBtn();
         log("[抓包] 已停止（" + str + "）");
+        /* ★ v5.0.25：不是「抓到身份」结束的（用户手动停 / 一直没抓到）→ 复核一次续期：
+           手上那份 refresh_token 还能续就重新锁死步道乐跑；续不了就保持未锁（下次重新登录）。 */
+        if (!"已拿到完整身份".equals(str)
+                && !"只有 uid+token（没有续期令牌）".equals(str)
+                && !"身份已更新，准备开跑".equals(str)) {
+            AutoLock.verifyThenLock(this, "抓包结束复核（" + str + "）", 800L, null);
+        }
     }
 
     /* renamed from: lambda$toggleDrawer$0$com-ledao-tester-MainActivity, reason: not valid java name */
     /* synthetic */ void m122lambda$toggleDrawer$0$comledaotesterMainActivity() {
-        this.drawerHolder.setVisibility(8);
+        this.drawerHolder.setVisibility(4);
     }
 
     @Override // com.ledao.univ.Ledao.Log
@@ -7254,8 +7798,17 @@ public class MainActivity extends Activity implements Ledao.Log {
         /* ★ v5.0.22：全量日志先在落盘这一路开好 —— 下面每一行 log() 都会同时写进 files/log_full.log。
            界面那块日志框只留最近 20 万字，复制/导出读的是盘上这份，所以「完整」两个字现在是真的。 */
         LogStore.ensure(getFilesDir());
+        AppCtx.init(this);
         // ★ TokenLease：令牌租约要先拿到 Context —— 续期成功要立刻落盘（见 TokenLease 顶部）
         TokenLease.init(this);
+        /* ★ v5.0.24：令牌保活常驻前台服务 + JobScheduler 兜底（每 12 小时自动续一次） */
+        try {
+            LeaseKeeper.start(this);
+            LeaseKeeper.schedule(this);
+            AutoLock.probeAsync(this);
+        } catch (Throwable leaseErr) {
+            Log.e("LedaoTester", "[保活] 启动失败：" + String.valueOf(leaseErr));
+        }
         this.drawerW = dp(280);
         /* 通用版不加载任何「某一所学校」的底图：路网/街道栅格/水系都没有了。
            地图上只放两样东西 —— 本校跑区（涂色）+ 服务端下发的打卡点。 */
@@ -7314,6 +7867,7 @@ public class MainActivity extends Activity implements Ledao.Log {
             } else {
                 log("⚠ " + campusNow.source + " —— 点「📲 提取令牌」，地图才有东西可画");
             }
+            updateZoneBtn();
         } catch (Throwable campusErr2) {
             log("[地图] 铺跑区/打卡点失败：" + Err.one(campusErr2));
         }
@@ -7347,6 +7901,7 @@ public class MainActivity extends Activity implements Ledao.Log {
         }, "face-vault-prune").start();
         handleIntent(getIntent());
         refreshIdentBox();
+        refreshLeaseBox();
         askNotifyPermission();
         if (LocalProxy.listening()) {
             LocalProxy current = LocalProxy.current();
@@ -7553,6 +8108,8 @@ public class MainActivity extends Activity implements Ledao.Log {
         migrateLegacyFacePhoto();
         updateFaceBtns();
         updateMiniBtn();
+        refreshLeaseBox();
+        refreshIdentBox();
         MiniWindow.loadTerm(this);
         restoreRunLog();
         if (RUN_ACTIVE) {
@@ -7629,6 +8186,7 @@ public class MainActivity extends Activity implements Ledao.Log {
     public void onTermStats(int i, int i2) {
         MiniWindow.noteTerm(this, i, i2);
         log("[学期] " + MiniWindow.termLine());
+        refreshTermBox();
     }
 
     @Override // com.ledao.univ.Ledao.Log
@@ -7642,5 +8200,18 @@ public class MainActivity extends Activity implements Ledao.Log {
         String format = String.format(Locale.US, "已跑 %.2f km（路线 %.2f km\uff09\u00b7 %d \u5206 %02d \u79d2 \u00b7 \u5df2\u6253\u5361 %d \u6b21", Double.valueOf(d / 1000.0d), Double.valueOf(d2 / 1000.0d), Long.valueOf(j / 60), Long.valueOf(j % 60), Integer.valueOf(i));
         SniffGuard.setText(this, format);
         setStatus("\ud83c\udfc3 " + format + "\uff08\u540e\u53f0\u8fd0\u884c\u4e2d\uff0c\u522b\u4ece\u6700\u8fd1\u4efb\u52a1\u91cc\u5212\u6389\uff09");
+    }
+
+    private static final class RoundOutline extends ViewOutlineProvider {
+        private final int radius;
+
+        RoundOutline(int radius) {
+            this.radius = radius;
+        }
+
+        @Override
+        public void getOutline(View view, Outline outline) {
+            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+        }
     }
 }

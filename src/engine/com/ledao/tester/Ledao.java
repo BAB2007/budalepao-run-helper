@@ -49,6 +49,233 @@ public class Ledao {
     public static final String RESP_KEY = "Wet2C8d34f62ndi3";
     public static final String RESP_IV = "K6iv85jBD8jgf32D";
 
+    /**
+     * ★ v5.0.28（3.2）：4.3.3 官方两份接口名单（o9.c）。
+     *   ENC_PATHS（21 条）：走 key= 加密通道；其中同时命中 LPI_PATHS 的用 PARAMS_NEW_GAME（mode 2），
+     *                      只命中加密的用 NEW_GAME（mode 3）。
+     *   LPI_PATHS（8 条）：走签名 B + 动态 lpX 字段（lp + 机型第 2 字符小写 + timestamp 第 4 位）。
+     *   两份名单都是“uri 包含即命中”（与官方 m2.x / m2.y 一致）。
+     */
+    public static final String[] ENC_PATHS = {
+            "login/RegisterV14", "login/LoginV14", "Login/quickLoginV339", "Login/RefreshToken",
+            "login/Login_sanV148", "login/GetCode", "login/getCodeV148", "login/ForgetpwdV14",
+            "login/Login/Register_san", "UserAccount/resetPwd", "UserAccount/checkPwd",
+            "UserAccount/bindAccount", "Student/SubmitInfoV201", "Student/SubmitTeacherInfoV210",
+            "Run/stopFreeRunV220", "Run/stopRunV278", "system/feedback", "Run2/simVerify",
+            "Run2/beforeRunV260", "Report/getOssSign", "report/getOssSts"};
+    public static final String[] LPI_PATHS = {
+            "Login/quickLoginV339", "Login/RefreshToken", "Run2/beforeRunV260", "Run/stopRunV278",
+            "Run2/gyroscope", "Run/setRunLocationRecord", "Report/getOssSign", "report/getOssSts"};
+    /** 4.3.3 record_str 的 10 组 uid 系数（o9.c.X8） */
+    public static final String[] X8 = {
+            "aB3dE9fG2hJkL5mN", "PqR7sT8uV9wXyZ1", "A2bC3dE4fG5hI6j", "K7lM8nO9pQ0rS1t",
+            "U2vW3xY4zA5bC6d", "E7fG8hI9jK0lM1n", "O2pQ3rS4tU5vW6x", "Y7zA8bC9dE0fG1h",
+            "I2jK3lM4nO5pQ6r", "S7tU8vW9xY0zA1b"};
+
+    public static boolean inPathList(String path, String[] list) {
+        if (path == null || list == null) {
+            return false;
+        }
+        for (int i = 0; i < list.length; i++) {
+            if (list[i] != null && path.contains(list[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 按官方名单决定通道：0=明文+签名A，1=明文+签名B，2=PARAMS_NEW_GAME+签名B，3=NEW_GAME+签名A。
+     * 未命中名单的接口保留调用方原来的 mode（官方也为 0）。
+     */
+    public static int channelFor(String path, int requestedMode) {
+        boolean enc = inPathList(path, ENC_PATHS);
+        boolean lpi = inPathList(path, LPI_PATHS);
+        if (!enc && !lpi) {
+            return requestedMode;
+        }
+        if (enc) {
+            return lpi ? 2 : 3;
+        }
+        return 1;
+    }
+
+    /**
+     * 3.2：动态 lpX 字段名 = "lp" + mobileModel 第 2 个字符小写 + timestamp 第 4 位。
+     * 例：MI_8_UD + 1791293757 → "lpi1"（只有当 timestamp 第 4 位是 1 时才叫 lpi1）。
+     */
+    public static String lpFieldName(String mobileModel, String timestamp) {
+        String m = mobileModel == null ? "" : mobileModel.replace(" ", "_");
+        String ts = timestamp == null ? "" : timestamp.trim();
+        char mc = m.length() >= 2 ? Character.toLowerCase(m.charAt(1)) : 'i';
+        char tc = ts.length() >= 4 ? ts.charAt(3) : '1';
+        return "lp" + mc + tc;
+    }
+
+    /** 官方 X8[uid % 10] 系数；uid 非数字时退回按字符串哈希取模，保证不越界 */
+    public static String x8ForUid(String uid) {
+        String u = uid == null ? "" : uid.trim();
+        int idx;
+        try {
+            long v = Long.parseLong(u);
+            idx = (int) (Math.abs(v) % 10L);
+        } catch (Throwable t) {
+            idx = Math.abs(u.hashCode()) % 10;
+        }
+        return X8[idx];
+    }
+
+    /**
+     * 3.2/2.5：4.3.3 的 record_str = md5(school_id + uid + timeStr + X8[uid % 10])。
+     * timeStr 是 getTimestampV278（带 game_id+point_ids 那次）响应里的 str。
+     */
+    public static String recordStr(String schoolId, String uid, String timeStr) {
+        try {
+            String s = (schoolId == null ? "" : schoolId.trim())
+                    + (uid == null ? "" : uid.trim())
+                    + (timeStr == null ? "" : timeStr.trim())
+                    + x8ForUid(uid);
+            return hex(md5(s.getBytes("UTF-8")));
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 2.5：4.3.3 官方 stopRunV278.error_code 口径（school_run_record_detail.d:324-345）：
+     *   系统 HTTP 代理 → 3009；root 或调试器 → 4004；虚拟空间/多开 → 4005；都没有 → 不发。
+     */
+    public static String detectErrorCode() {
+        try {
+            String host = System.getProperty("http.proxyHost");
+            String port = System.getProperty("http.proxyPort");
+            if (host != null && host.trim().length() > 0 && port != null && !"-1".equals(port.trim())) {
+                return "3009";
+            }
+        } catch (Throwable ignore) { }
+        try {
+            if (android.os.Debug.isDebuggerConnected() || android.os.Debug.waitingForDebugger()) {
+                return "4004";
+            }
+        } catch (Throwable ignore) { }
+        if (looksRooted()) {
+            return "4004";
+        }
+        try {
+            android.content.Context c = com.ledao.univ.AppCtx.get();
+            if (c != null) {
+                String p = c.getFilesDir() == null ? "" : c.getFilesDir().getAbsolutePath();
+                if (p.contains("/virtual/") || p.contains("/parallel/") || p.contains("/dual/")
+                        || p.startsWith("/data/user/999/")) {
+                    return "4005";
+                }
+            }
+        } catch (Throwable ignore) { }
+        return "";
+    }
+
+    private static boolean looksRooted() {
+        String[] paths = {"/sbin/su", "/system/bin/su", "/system/xbin/su", "/su/bin/su",
+                "/data/adb/magisk", "/data/adb/modules"};
+        for (int i = 0; i < paths.length; i++) {
+            try {
+                if (new java.io.File(paths[i]).exists()) return true;
+            } catch (Throwable ignore) { }
+        }
+        return false;
+    }
+
+    /** ★ v5.0.29：抓拍策略是否启用（type 1/2 或 is_capture_zone=1） */
+    public static boolean captureOn(String captureType, int isCaptureZone) {
+        String t = captureType == null ? "" : captureType.trim();
+        return (t.length() > 0 && !"0".equals(t)) || isCaptureZone != 0;
+    }
+
+    /** ★ v5.0.29：抓拍类型数字；缺省/非法返回 0 */
+    public static int captureTypeInt(String captureType) {
+        try {
+            return (int) Double.parseDouble(captureType == null ? "0" : captureType.trim());
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** ★ v5.0.29：震动节奏（毫秒）：off0,on500,offInterval,on500,...；num 上限 20 次防过长 */
+    public static long[] vibrationPattern(int num, int intervalSec) {
+        if (num <= 0 || intervalSec <= 0) {
+            return new long[0];
+        }
+        int n = Math.min(num, 20);
+        long gap = Math.max(1, intervalSec) * 1000L;
+        long[] p = new long[n * 2];
+        for (int i = 0; i < n; i++) {
+            p[i * 2] = i == 0 ? 0L : gap;
+            p[i * 2 + 1] = 500L;
+        }
+        return p;
+    }
+
+    /**
+     * ★ v5.0.29：支付宝小程序 query 加密（官方 utils.a.g("ZFB", json)）。
+     * AES/CBC/PKCS5Padding，key/iv 见 ZFB_KEY/ZFB_IV，Base64.DEFAULT。
+     */
+    public static String zfbEncrypt(String json) throws Exception {
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        c.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(ZFB_KEY.getBytes("UTF-8"), "AES"),
+                new IvParameterSpec(ZFB_IV.getBytes("UTF-8")));
+        return Base64.encodeToString(c.doFinal((json == null ? "" : json).getBytes("UTF-8")), Base64.DEFAULT);
+    }
+
+    /** 同 zfbEncrypt 的逆运算（单测/诊断用） */
+    public static String zfbDecrypt(String enc) throws Exception {
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        c.init(Cipher.DECRYPT_MODE,
+                new SecretKeySpec(ZFB_KEY.getBytes("UTF-8"), "AES"),
+                new IvParameterSpec(ZFB_IV.getBytes("UTF-8")));
+        return new String(c.doFinal(Base64.decode(enc, Base64.DEFAULT)), "UTF-8");
+    }
+
+    public boolean captureOn() {
+        return captureOn(captureType, isCaptureZone);
+    }
+
+    public int captureTypeInt() {
+        return captureTypeInt(captureType);
+    }
+
+    /** 当前规则打开的第三方/设备校验开关文字（空 = 无） */
+    public String thirdPartyRiskText() {
+        StringBuilder sb = new StringBuilder();
+        if (checkGeetest == 1) appendRisk(sb, "极验 is_check_geetest=1");
+        if (checkGeedevice == 1) appendRisk(sb, "GeeDevice is_check_geedevice=1");
+        if (checkShumeng == 1) appendRisk(sb, "数美 is_check_shumeng=1");
+        if (checkDeepknow == 1) appendRisk(sb, "深知 is_check_deepkonw=1");
+        if (checkDevice == 1) appendRisk(sb, "设备校验 is_check_device=1");
+        return sb.toString();
+    }
+
+    private static void appendRisk(StringBuilder sb, String s) {
+        if (sb.length() > 0) sb.append(" / ");
+        sb.append(s);
+    }
+
+    /** 官方 o9.b.s()：WifiManager.getMacAddress()；Android 10 非系统应用通常拿不到，退回 02:00:00:00:00:00 */
+    public static String deviceMac() {
+        try {
+            android.content.Context c = com.ledao.univ.AppCtx.get();
+            if (c != null) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                        c.getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
+                if (wm != null && wm.getConnectionInfo() != null) {
+                    String m = wm.getConnectionInfo().getMacAddress();
+                    if (m != null && m.trim().length() > 0) return m.trim();
+                }
+            }
+        } catch (Throwable ignore) { }
+        return "02:00:00:00:00:00";
+    }
+
     // ------------------------------------------------------------------
     // ★★★ lpi0 —— 风控令牌（2026-09-30 完整逆向，双向 8/8 逐字节验证）
     //
@@ -251,8 +478,8 @@ public class Ledao {
     private volatile boolean stopped = false;
     private final Random rnd = new Random();
 
-    /** 学期 id（stopRunV278 要带），从 beforeRunV260 响应里取 */
-    public String termId = "13119";
+    /** 学期 id（stopRunV278 要带），从 beforeRunV260 响应里取（★ v5.0.27：默认空，不再写死 13119） */
+    public String termId = "";
     /**
      * ★★★ 会话已死（101/102）。一旦置位，本次跑步**立刻中止**，不再往下跑。
      *
@@ -309,13 +536,6 @@ public class Ledao {
     public WaterGrid water = null;
     /** 校园可跑街道栅格（A* 寻路用）。为 null 时回落到旧的样条路线。 */
     public RoadGrid roadGrid = null;
-    /**
-     * ★★★ 涂鸦生成的路网（363 街口 / 433 街段 / 24.1 km，见 work/paint）。
-     *
-     * 新版路线规划在它上面随机游走：两段式走法 + 空间自避让 + 靠右/横向游走/转角抹圆。
-     * 见 {@link RoutePlan} 的类注释。为 null 时回落到旧的 {@link RouteGen}。
-     */
-    public RouteNet routeNet = null;
     /** 预览那条路线用的随机种子（{@link #routeCpN} 对得上时直接复用 → 逐点相同） */
     public long routeSeed = 0;
     /** 预览那条路线用的两个打卡点序号 n（1..14） */
@@ -355,6 +575,26 @@ public class Ledao {
     public String freeRunStatus = "";
     /** 抓拍策略 */
     public String captureType = "", captureInterval = "";
+    /** ★ v5.0.29：抓拍配置原文 / 是否跑区抓拍 */
+    public String captureConfigRaw = "";
+    public int isCaptureZone = 0;
+    /** ★ v5.0.27：gyroscope_type（规则里为 "0" 的学校不上传 Run2/gyroscope） */
+    public String gyroscopeType = "1";
+    /** ★ v5.0.27：face_verify_type（"2" = 支付宝小程序核验；v5.0.29 起实现支付宝跳转+轮询） */
+    public String faceVerifyType = "1";
+    /** ★ v5.0.29：刷脸超时秒数 + 震动参数（run_face_verify_config） */
+    public volatile int faceTimeoutSec = 0;
+    public volatile int vibrationNum = 0;
+    public volatile int vibrationInterval = 0;
+    /** ★ v5.0.29：第三方/设备校验开关（服务端下发后显式告警；SDK 未集成） */
+    public volatile int checkGeetest = 0, checkGeedevice = 0, checkShumeng = 0,
+            checkDeepknow = 0, checkDevice = 0;
+    /** ★ v5.0.29：支付宝刷脸是否超时（stopRunV278.is_timeout_zfb） */
+    public volatile boolean isTimeoutZfb = false;
+    /** ★ v5.0.29：支付宝小程序刷脸参数（官方 utils.a AES 通道 "ZFB"） */
+    private static final String ZFB_KEY = "tG8xUo2fRq4nYvZ1";
+    private static final String ZFB_IV = "Mw5eHp7jLs9BzXcK";
+    private static final String ZFB_APP_ID = "2021006131634466";
     /**
      * ★ 人脸验证凭据。真机是「起跑前弹框拍照 → 传 OSS → 服务端回一个 id」，
      *   18:51 那次拿到的是 `6abce8f040cfe`，stopRun 时原样上报。
@@ -413,6 +653,19 @@ public class Ledao {
      * `status=59「人脸照片验证不合格」`。
      */
     public volatile boolean faceMiddleDone = false;
+
+    /** ★ v5.0.28：本场全部途中刷脸点（middle_num 次，官方 j0() 分段抽取，升序） */
+    public volatile java.util.List<Double> faceAtList = new java.util.ArrayList<Double>();
+    /** ★ v5.0.28：起跑前那次刷脸的时刻（秒），给 stopRunV278.start_time_face 用 */
+    public volatile long faceStartAtSec = 0L;
+    /** ★ v5.0.28：stopRunV278 动态 lpX 的值 = getTimestampV278 登记的 str（timeStr） */
+    public volatile String stopTimeStr = "";
+    /** ★ v5.0.28：run_check 监控计划（4.3.3 回传口径） */
+    public volatile RunCheckEngine runCheck = RunCheckEngine.empty(2000.0d);
+    /** 本场当前生效的规则最小里程（米），run_check 的 75% 阈值与刷脸区间用 */
+    private volatile double runMinDistanceM = 2000.0d;
+    /** beforeRun 实拉的本校 school_id（record_str 用） */
+    public volatile String runSchoolId = "";
 
     /**
      * ★ 作废本机缓存的人脸核验凭据 —— 换照片、删照片之后必须调。
@@ -659,7 +912,15 @@ public class Ledao {
      * @param timestamp 与参数表里的 timestamp **同一个值**
      */
     public String makeLpi1(String timestamp) throws Exception {
-        int i = rnd.nextInt(LPI0_KEYS.length);          // ★ key 与 iv 同下标配对
+        /* ★ v5.0.28（3.2）：4.3.3 口径 —— 下标 = timestamp % 15（不再随机），
+           Base64.DEFAULT（与官方 utils.a.h("2", ts, ...) 的 Base64.encode(..., 0) 一致）。 */
+        long idxL;
+        try {
+            idxL = Long.parseLong(timestamp.trim()) % LPI0_KEYS.length;
+        } catch (Throwable t) {
+            idxL = Math.abs(timestamp == null ? 0 : timestamp.hashCode()) % LPI0_KEYS.length;
+        }
+        int i = (int) Math.abs(idxL);
         String key = LPI0_KEYS[i];
         String plain = umid + hex(md5(timestamp.getBytes("UTF-8")));
         Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -668,7 +929,7 @@ public class Ledao {
         byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
         lpi1Count++;
         lastLpi1Key = key;
-        String out = Base64.encodeToString(ct, Base64.NO_WRAP);   // ★ 不折行
+        String out = Base64.encodeToString(ct, Base64.DEFAULT);   // 4.3.3：折行 + 尾换行
         if (lpi1Count == 1 && log != null) {
             try {
                 String back = verifyLpi0(out, key, LPI0_IVS[i]);
@@ -755,9 +1016,10 @@ public class Ledao {
         final String TS = "1791293757";
         final String PLAIN = DEFAULT_UMID + "a2031c9aa0eb026124d92ef2f5a9abfa";
         final int IDX = 12;
+        /* ★ v5.0.28（3.2）：4.3.3 口径 —— Base64.DEFAULT（76 列折行 + 尾换行），ts%15=12 */
         final String EXPECT =
-                "AFGJ4CxRZIbIsHJxPBxywRqVlRDGYMMAkfWlwsy0Z0JUYF7ofT56zs/osjd4mOyy"
-                        + "uNpOpfZ9nT9eKKEAcTg1BcA0PYnFibYcl2xKbQDvqdw=";
+                "AFGJ4CxRZIbIsHJxPBxywRqVlRDGYMMAkfWlwsy0Z0JUYF7ofT56zs/osjd4mOyyuNpOpfZ9nT9e\n"
+                        + "KKEAcTg1BcA0PYnFibYcl2xKbQDvqdw=\n";
         try {
             String plain = DEFAULT_UMID + hex(md5(TS.getBytes("UTF-8")));
             Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -765,17 +1027,19 @@ public class Ledao {
                     new SecretKeySpec(LPI0_KEYS[IDX].getBytes("UTF-8"), "AES"),
                     new IvParameterSpec(LPI0_IVS[IDX].getBytes("UTF-8")));
             byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
-            String got = Base64.encodeToString(ct, Base64.NO_WRAP);
+            String got = Base64.encodeToString(ct, Base64.DEFAULT);
             boolean okPlain = PLAIN.equals(plain);
             boolean okTok = EXPECT.equals(got);
-            boolean okLines = got.indexOf('\n') < 0;
+            boolean okLines = got.indexOf('\n') >= 0;
+            boolean okIdx = (Long.parseLong(TS) % 15L) == IDX;
             String back = verifyLpi0(got, LPI0_KEYS[IDX], LPI0_IVS[IDX]);
             boolean okBack = plain.equals(back);
-            if (okPlain && okTok && okBack && okLines)
-                return "lpi1 自检通过 ✅ 与真机令牌逐字节一致（108 字符、不折行）";
+            if (okPlain && okTok && okBack && okLines && okIdx)
+                return "lpi1 自检通过 ✅ 4.3.3 口径（ts%15 + Base64.DEFAULT 折行）与真机向量一致";
             return "lpi1 自检失败 ❌ 明文" + (okPlain ? "正确" : "错误(" + plain + ")")
                     + " 令牌" + (okTok ? "正确" : "错误(len=" + got.length() + ")")
-                    + " 不折行" + (okLines ? "正确" : "错误")
+                    + " 折行" + (okLines ? "正确" : "错误")
+                    + " 选表" + (okIdx ? "正确" : "错误")
                     + " 回解" + (okBack ? "正确" : "错误(" + back + ")");
         } catch (Throwable e) {
             return "lpi1 自检异常 ❌ " + e;
@@ -911,39 +1175,34 @@ public class Ledao {
         } catch (Throwable ignore) { }
     }
 
-    /** 组装带签名的参数表 */
+    /** 组装带签名的参数表（保留给旧调用：默认按 beforeRun 路径） */
     private TreeMap<String, String> params(Map<String, String> extra, boolean v2,
                                            boolean withLpi0) throws Exception {
-        return params(extra, v2, withLpi0, null);
+        return params("Run2/beforeRunV260", extra, v2, withLpi0, null);
     }
 
     /**
-     * ★★★ 真机 `Run/stopRunV278` 的**完整键集**（37 个，不含 sign）。
-     *
-     * 出处：2026-10-06 21:50 真机成功跑步（Reqable id=5252，record_id=364498，
-     * `record_status=1`「自动确认有效」）的请求体逐字段抄录，见 work/session/real_stop.json。
-     *
-     * 为什么要有这个常量：签名算的是**整个参数表**，所以"发哪些键"和"签名口径"
-     * 是同一件事。ident 里带着 `access_token` / `refresh_token`，真机在这条接口上
-     * 从不发它们 —— 必须裁掉，否则我们用的就是另一个口径。
-     * LpiTest 会拿这个集合做运行时断言（数出来的必须正好 37+sign）。
+     * ★ v5.0.28：`Run/stopRunV278` 白名单 = 4.3.3 基线 37 键 + 4.3.3 新增条件字段
+     *   （oaid / sim_sign / sim_code / start_time_face）+ 动态 lpX（在 params 里按字段名放行）。
+     * 不再把 `lpi1` 当固定键；lpi 字段名由 `lpFieldName()` 现算。
      */
     public static final String[] STOP_REAL_KEYS = {
             "distance", "end_time", "error_code", "file_img", "game_id", "gee_token",
-            "ip", "is_running_area_valid", "is_timeout_zfb", "log_data", "lpi1",
+            "ip", "is_running_area_valid", "is_timeout_zfb", "log_data",
             "mac", "mobileDeviceId", "mobileModel", "mobileOsVersion",
             "newMobileDeviceId", "nonce", "ostype", "pass_effective_num",
             "pass_total", "record_file", "record_img", "record_str",
             "run_check_res", "run_face_verify_id", "school_id", "start_time",
             "step_info", "step_num", "student_num", "term_id", "timestamp",
-            "token", "uid", "used_time", "version", "version_name"};
+            "token", "uid", "used_time", "version", "version_name",
+            "oaid", "sim_sign", "sim_code", "start_time_face"};
 
     /** 收尾发出去的键集（去掉 sign）—— 给离线测试用来断言，别在生产路径调 */
     public java.util.TreeSet<String> stopKeysForTest(Map<String, String> extra)
             throws Exception {
         java.util.Set<String> keep = new java.util.HashSet<>(
                 java.util.Arrays.asList(STOP_REAL_KEYS));
-        TreeMap<String, String> p = params(extra, true, true, keep);
+        TreeMap<String, String> p = params("Run/stopRunV278", extra, true, true, keep);
         p.remove("sign");
         return new java.util.TreeSet<>(p.keySet());
     }
@@ -951,12 +1210,11 @@ public class Ledao {
     /**
      * 组装带签名的参数表。
      *
-     * @param keepOnly 非空时，**只保留这些键**（白名单）。用于 stopRunV278 ——
-     *   签名算的是整个参数表，而 ident 里带着 `access_token` / `refresh_token`
-     *   （真机从来不在这条接口上发它们）。多发两个键就意味着**签名口径与真机不同**，
-     *   所以收尾这一枪按真机基线做白名单裁剪。
+     * @param path     接口路径（3.2：按官方名单选通道 + 动态 lp 字段名）
+     * @param signB    true=签名B（lpi 通道），false=签名A
+     * @param keepOnly 非空时只保留白名单键；动态 lpX 字段自动放行
      */
-    private TreeMap<String, String> params(Map<String, String> extra, boolean v2,
+    private TreeMap<String, String> params(String path, Map<String, String> extra, boolean signB,
                                            boolean withLpi0,
                                            java.util.Set<String> keepOnly) throws Exception {
         TreeMap<String, String> p = new TreeMap<>(ident);
@@ -966,59 +1224,54 @@ public class Ledao {
         if (extra != null) for (Map.Entry<String, String> e : extra.entrySet())
             p.put(e.getKey(), e.getValue() == null ? "" : e.getValue());
         p.remove("sign");
-        // ★★★ 2026-10-06 真机成功基线（Reqable id=5252 / record_id=364498）实证：
-        //   真机**从头到尾发的都是 `lpi1`，从来没发过 `lpi0`**。三个「跑步中」接口
-        //   （beforeRunV260 / setRunLocationRecord / getOssSts）上的 lpi1 是
-        //   Base64(AES(umid + md5hex(timestamp)))，密文 80 字节 → Base64 108 字符，
-        //   没有折行。我们以前把同一个令牌挂在 `lpi0` 这个名字下面发——
-        //   服务端按 `lpi1` 取值，取不到，于是风控那一路等于**完全没上报**。
-        if (withLpi0) p.put("lpi1", makeLpi1(ts));
-        // ★ 白名单裁剪必须放在**算 sign 之前** —— 否则签名覆盖的键集与实际发出的不一致。
-        if (keepOnly != null) p.keySet().retainAll(keepOnly);
-        p.put("sign", v2 ? signV2(p) : sign(p));
+        // ★ v5.0.28（3.2）：动态 lpX —— 字段名 lp+机型第2字符小写+timestamp第4位；
+        //   值用 ts%15 选表 + Base64.DEFAULT（4.3.3 utils.a.h）；stopRunV278 的值是登记 str。
+        boolean lpiPath = path == null || path.length() == 0 || inPathList(path, LPI_PATHS);
+        if (withLpi0 && lpiPath) {
+            String lpField = lpFieldName(p.get("mobileModel"), ts);
+            String lpVal;
+            if (path != null && path.contains("Run/stopRunV278")) {
+                lpVal = stopTimeStr == null ? "" : stopTimeStr;
+            } else {
+                lpVal = makeLpi1(ts);
+            }
+            p.put(lpField, lpVal);
+        }
+        // ★ 白名单裁剪必须放在算 sign 之前；动态 lpX 不论叫什么名字都放行
+        if (keepOnly != null) {
+            java.util.Set<String> k = new java.util.HashSet<>(keepOnly);
+            for (String key : p.keySet()) {
+                if (key != null && key.matches("lp[a-z]\\d")) {
+                    k.add(key);
+                }
+            }
+            p.keySet().retainAll(k);
+        }
+        p.put("sign", signB ? signV2(p) : sign(p));
         return p;
     }
 
     /**
      * 调用接口
      * @param mode 0=明文体/签名A  1=明文体/签名B  2=加密PARAMS/签名B  3=加密NEW_GAME/签名A
+     *             （3.2：已收录在 4.3.3 名单里的接口以名单为准，见 channelFor）
      */
     public JSONObject call(String path, Map<String, String> extra, int mode) {
         return call(path, extra, mode, false, true);
     }
 
-    /**
-     * ★ 带风控令牌的调用。
-     * 真机只有这三个「跑步中」的接口带 lpi0：
-     *   Run2/beforeRunV260、Run/setRunLocationRecord、report/getOssSts
-     * （不带 lpi0 的接口一律用签名A，带 lpi0 的一律用签名B —— 实测 8/8 吻合）
-     */
+    /** 带风控令牌的调用（3.2：路径在 lpi 名单里时，字段名和选表按 4.3.3 现算） */
     public JSONObject call(String path, Map<String, String> extra, int mode, boolean withLpi0) {
         return call(path, extra, mode, withLpi0, true, null);
     }
 
-    /**
-     * ★ 白名单版调用 —— 只发 keepOnly 里列出的键（连 ident 里的多余身份参数一起裁掉）。
-     * 用于 `Run/stopRunV278`：真机那条请求只有 37 个键，而 ident 里还带着
-     * `access_token` / `refresh_token`，多发会让签名口径与真机不同。
-     */
+    /** 白名单版调用 —— 只发 keepOnly 里列出的键（动态 lpX 自动放行） */
     public JSONObject call(String path, Map<String, String> extra, int mode,
                            boolean withLpi0, java.util.Set<String> keepOnly) {
         return call(path, extra, mode, withLpi0, true, keepOnly);
     }
 
-    /**
-     * ★★★ v1.0.33（docs/65）：**只读**调用 —— 拿不到令牌就认了，绝不自动续期。
-     *
-     * <p>为什么必须有一个这样的入口：{@code Login/RefreshToken} 用的
-     * {@code refresh_token} 是**一次性**的 —— 成功一次，服务端就把会话挪到新令牌上，
-     * 旧的那份立刻作废。而"只是去问两个数字"这种调用（{@link MainActivity} 里
-     * 读学期次数那一处）**不会把新令牌落盘**，于是续期成功 = 我们白白烧掉一次
-     * refresh_token、手上那份旧的还作废了 —— 下一次开跑就是 101/102
-     * （docs/46 记的就是这个"被顶下线"）。
-     *
-     * <p>所以：凡是"结果只是拿来看一眼"的调用，一律走这里。
-     */
+    /** 只读调用 —— 拿不到令牌就认了，绝不自动续期 */
     public JSONObject callReadOnly(String path, Map<String, String> extra,
                                    int mode, boolean withLpi0) {
         return call(path, extra, mode, withLpi0, false, null);
@@ -1033,26 +1286,27 @@ public class Ledao {
                             boolean withLpi0, boolean allowRefresh,
                             java.util.Set<String> keepOnly) {
         try {
-            TreeMap<String, String> p = params(extra, mode == 1 || mode == 2, withLpi0, keepOnly);
+            int ch = channelFor(path, mode);
+            TreeMap<String, String> p = params(path, extra, ch == 1 || ch == 2, withLpi0, keepOnly);
             String body;
-            if (mode == 0 || mode == 1) {
+            if (ch == 0 || ch == 1) {
                 StringBuilder sb = new StringBuilder();
                 for (Map.Entry<String, String> e : p.entrySet()) {
                     if (sb.length() > 0) sb.append('&');
-                    // ★ 必须 URL 编码：lpi0 里含 + / = 和换行，裸拼会直接被服务端截断
+                    // ★ 必须 URL 编码：lpX 里含 + / = 和换行，裸拼会直接被服务端截断
                     sb.append(urlEnc(e.getKey())).append('=').append(urlEnc(e.getValue()));
                 }
                 body = sb.toString();
             } else {
-                String k = mode == 2 ? REQ_KEY : NEW_KEY;
-                String iv = mode == 2 ? REQ_IV : NEW_IV;
+                String k = ch == 2 ? REQ_KEY : NEW_KEY;
+                String iv = ch == 2 ? REQ_IV : NEW_IV;
                 JSONObject js = new JSONObject();
                 for (Map.Entry<String, String> e : p.entrySet()) js.put(e.getKey(), e.getValue());
                 byte[] enc = aes(Cipher.ENCRYPT_MODE, js.toString().getBytes("UTF-8"), k, iv);
                 body = "key=" + URLEncoder.encode(b64(enc), "UTF-8");
             }
             JSONObject r = new JSONObject(post(path, body, 25));
-            if (mode == 3 && r.optInt("is_encrypt") == 1 && r.opt("data") instanceof String) {
+            if (ch == 3 && r.optInt("is_encrypt") == 1 && r.opt("data") instanceof String) {
                 try {
                     String pt = new String(aes(Cipher.DECRYPT_MODE, unb64(r.getString("data")),
                             NEW_KEY, NEW_IV), "UTF-8");
@@ -1061,29 +1315,24 @@ public class Ledao {
             } else {
                 decryptResponse(r);
             }
-            // ★ 令牌失效 -> 自动续期**最多一次**
-            //   101 = 登录信息失效（拿到的 token 已经过期）
-            //   102 = 该账号已在其他手机登录（App 又续期了一次，把我们顶掉）
-            //   ★ 102 基本救不回来（refresh_token 也是 102），所以：
-            //     ① 立刻把 sessionDead 置位，让 run() 中止本次跑步；
-            //     ② 整个会话只试一次续期，不做无谓的狂刷。
             int st = r.optInt("status");
             if (st == 101 || st == 102) {
                 sessionDead = true;
                 sessionDeadStatus = st;
             }
-            if (allowRefresh && (st == 101 || st == 102)
-                    && !refreshTried && ident.containsKey("refresh_token")) {
+            /* ★ v5.0.37（旧方案）：撞 101/102 自动续期一次；续期成功后用新令牌重放。 */
+            if (allowRefresh && (st == 101 || st == 102) && !refreshTried && ident.containsKey("refresh_token")) {
                 refreshTried = true;
                 log.log("      [令牌失效 " + st + "] 尝试用 refresh_token 自动续期（只试这一次）…");
                 JSONObject rr = refreshToken();
-                if (rr != null && rr.optInt("status") == 1) {
+                if (rr == null || rr.optInt("status") != 1) {
+                    log.log("      [续期失败] " + trim(rr != null ? rr.toString() : "null", 140));
+                } else {
                     log.log("      [续期成功] 新 token=" + shortTok(ident.get("token")));
                     sessionDead = false;
                     sessionDeadStatus = 0;
                     return call(path, extra, mode, withLpi0, false, keepOnly);
                 }
-                log.log("      [续期失败] " + trim(rr == null ? "null" : rr.toString(), 140));
             }
             return r;
         } catch (Exception e) {
@@ -1093,29 +1342,40 @@ public class Ledao {
         }
     }
 
-    /** Login/RefreshToken —— 加密 PARAMS_NEW_GAME + 签名B */
+    /** Login/RefreshToken —— 4.3.3 名单：加密 PARAMS_NEW_GAME + 签名B + 动态 lpX。
+     *  ★ v5.0.37 修正：跑动途中这里续期成功后，也必须把新令牌落盘并触发自动锁死，
+     *  否则内存里换了新令牌、SP 还是旧的 → 跑完下一次续期拿旧 refresh_token 必 102。 */
     public JSONObject refreshToken() {
-        String at = ident.get("token");
-        String rt = ident.get("refresh_token");
-        if (at == null || rt == null) return null;
-        TreeMap<String, String> ex = new TreeMap<>();
-        ex.put("access_token", at);
-        ex.put("token", at);
-        ex.put("refresh_token", rt);
-        JSONObject r = call("Login/RefreshToken", ex, 2, false, false);
-        if (r.optInt("status") == 1) {
-            JSONObject d = r.optJSONObject("data");
-            if (d != null) {
-                String nt = d.optString("access_token", at);
-                ident.put("token", nt);
-                ident.put("access_token", nt);
-                String nrt = d.optString("refresh_token", "");
-                if (nrt.length() > 0) ident.put("refresh_token", nrt);
-                String uid = d.optString("uid", "");
-                if (uid.length() > 0) ident.put("uid", uid);
+        synchronized (com.ledao.univ.TokenLease.RENEW_LOCK) {
+            String at = ident.get("token");
+            String rt = ident.get("refresh_token");
+            if (at == null || rt == null) return null;
+            TreeMap<String, String> ex = new TreeMap<>();
+            ex.put("access_token", at);
+            ex.put("token", at);
+            ex.put("refresh_token", rt);
+            JSONObject r = call("Login/RefreshToken", ex, 2, true, false);
+            if (r.optInt("status") == 1) {
+                JSONObject d = r.optJSONObject("data");
+                if (d != null) {
+                    String nt = d.optString("access_token", at);
+                    ident.put("token", nt);
+                    ident.put("access_token", nt);
+                    String nrt = d.optString("refresh_token", "");
+                    if (nrt.length() > 0) ident.put("refresh_token", nrt);
+                    String uid = d.optString("uid", "");
+                    if (uid.length() > 0) ident.put("uid", uid);
+                    String re = d.optString("refresh_expire", "");
+                    if (re.length() > 0) {
+                        ident.put("refresh_expire", re);
+                        com.ledao.univ.TokenLease.noteRefreshExpire(re);
+                    }
+                }
             }
+            boolean ok = r.optInt("status") == 1;
+            com.ledao.univ.TokenLease.afterRenew(ident, ok);
+            return r;
         }
-        return r;
     }
 
     public static void decryptResponse(JSONObject r) {
@@ -1228,6 +1488,70 @@ public class Ledao {
             return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    /** 2.7：官方 CameraActivity.write() 写的 UserComment = MD5(uid) */
+    public static String faceUserComment(String uid) {
+        if (uid == null) return "";
+        try {
+            return hex(md5(uid.getBytes("UTF-8")));
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 2.7：在 JPEG 体检/修复之后、上传之前写 EXIF UserComment=MD5(uid)。
+     * 用系统 android.media.ExifInterface 在临时文件上重写 APP1 段，成功才替换要上传的字节；
+     * 任何失败都退回原字节（不因为 EXIF 把整张脸照拦死）。图像压缩数据本身不重新编码。
+     */
+    public static byte[] addFaceExif(byte[] jpg, String uid, java.io.File tmpDir) {
+        if (jpg == null || uid == null || uid.trim().length() == 0) return jpg;
+        String want = faceUserComment(uid.trim());
+        if (want.length() == 0) return jpg;
+        java.io.File tmp = null;
+        java.io.FileOutputStream fo = null;
+        try {
+            if (tmpDir == null || !tmpDir.isDirectory()) tmpDir = new java.io.File("/data/local/tmp");
+            tmp = java.io.File.createTempFile("face_exif_", ".jpg", tmpDir);
+            fo = new java.io.FileOutputStream(tmp);
+            fo.write(jpg);
+            fo.close();
+            fo = null;
+            android.media.ExifInterface ex = new android.media.ExifInterface(tmp.getAbsolutePath());
+            String cur = ex.getAttribute(android.media.ExifInterface.TAG_USER_COMMENT);
+            if (want.equalsIgnoreCase(cur)) {
+                return jpg;
+            }
+            ex.setAttribute(android.media.ExifInterface.TAG_USER_COMMENT, want);
+            ex.saveAttributes();
+            byte[] out = readWhole(tmp);
+            if (out != null && out.length > 0) {
+                return out;
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (fo != null) try { fo.close(); } catch (Throwable ignore) { }
+            if (tmp != null) try { tmp.delete(); } catch (Throwable ignore) { }
+        }
+        return jpg;
+    }
+
+    /** 2.7：给落盘的人脸照片本身写 EXIF（FaceUploadActivity 保存后调用；失败不影响选图） */
+    public static boolean writeFaceExif(java.io.File target, String uid) {
+        try {
+            if (target == null || !target.isFile() || target.length() == 0) return false;
+            byte[] b = readWhole(target);
+            if (b == null) return false;
+            byte[] out = addFaceExif(b, uid, target.getParentFile());
+            if (out == null || out == b) return false;
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(target);
+            fo.write(out);
+            fo.close();
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -1406,9 +1730,13 @@ public class Ledao {
     //      收尾段。真机实测 2.53 km 的轨迹恰好 3 条（1.0034 / 1.0044 / 0.5193），
     //      而且 **Σb == 上报的 distance**（2.527 ≈ 2.53）。我们以前只在最后一个点
     //      写一条，还把总里程填进 b —— 段结构整个是错的。
-    //   ③ `p` 只出现在**轨迹最后一个 GPS 点**上。金样本（2026-09-30 18:51 校园跑，
-    //      打卡成功）141 个点里就 1 个 p，落在 len-2；3 份长轨迹各 2 个，也都含 len-2。
+    //   ③ `p` 出现在**轨迹最后一个 GPS 点**上，以及**每个无效里程缺口的起点**（v5.0.33）。
+    //      金样本（2026-09-30 18:51 校园跑，打卡成功）141 个点里就 1 个 p，落在 len-2；
+    //      3 份长轨迹各 2 个，也都含 len-2。官方 4.3.3 里 p=1 是暂停/恢复断点
+    //      （RunHelper.h1 → v.d(..., 1, ...)）：详情页 b.r() 遇 f46911p==1 会把该点→下一点
+    //      画成 #FF999999 灰虚线，暂停期间 l0() 不计距 —— 正好对应我们的中途刷脸缺口。
     //      docs/13 的「p:1 = 打卡点」被这份金样本证伪（p 点离打到的 28988 有两百多米）。
+    //      除末点外，p 只来自 samples[i][5]（1 = 缺口起点，0/缺省 = 普通点）。
     //
     //  ★ 这里手工拼字符串而不用 org.json：一来字段顺序完全可控（真机就是这个顺序），
     //    二来它能脱离 Android 在桌面上单测 —— work/looptest/TrackTest.java 就是验它的。
@@ -1422,7 +1750,7 @@ public class Ledao {
      *
      * <p>⚠ 生产路径不要再用它 —— 见 4 参数那个重载的说明。留着重载只为离线测试与老调用方。
      *
-     * @param samples {lat, lon, 速度 m/s, 累计米, 绝对秒} —— run() 里逐拍攒下来的 GPS 采样
+     * @param samples {lat, lon, 速度 m/s, 累计米, 绝对秒[, 缺口起点=1]} —— run() 里逐拍攒下来的 GPS 采样（第 6 位可选，v5.0.33）
      * @param totalM  全程米数（= Σb×1000，也是上报的 distance）
      * @param endLL   收尾点坐标 {lat, lon}；null 则用最后一个采样点
      */
@@ -1452,7 +1780,7 @@ public class Ledao {
      * 该在的那一段里，末段配速与"没被冻"时同值。{@code endT} 传 {@link Double#NaN} 或不大于
      * 最后采样点时刻时，退回老口径。
      *
-     * @param samples {lat, lon, 速度 m/s, 累计米, 绝对秒} —— run() 里逐拍攒下来的 GPS 采样
+     * @param samples {lat, lon, 速度 m/s, 累计米, 绝对秒[, 缺口起点=1]} —— run() 里逐拍攒下来的 GPS 采样（第 6 位可选，v5.0.33）
      * @param totalM  全程米数（= Σb×1000，也是上报的 distance）
      * @param endLL   收尾点坐标 {lat, lon}；null 则用最后一个采样点
      * @param endT    本场结束时刻（epoch 秒，= t0 + used_time）；NaN = 不知道（老口径）
@@ -1468,7 +1796,8 @@ public class Ledao {
             if (i > 0) sb.append(',');
             sb.append("{\"o\":").append(f32s(sp[1]))
               .append(",\"a\":").append(f32s(sp[0]));
-            if (i == samples.size() - 1) sb.append(",\"p\":1");   // ★ 金样本规则
+            // ★ 金样本规则：末点恒带 p:1；v5.0.33 起缺口起点（samples[i][5]=1）也带
+            if (i == samples.size() - 1 || (sp.length > 5 && sp[5] != 0)) sb.append(",\"p\":1");
             sb.append(",\"s\":").append(f32s(sp[2]));
             // 每满 1 公里切一段；离结尾不足 25 米就先不切，留给收尾段
             // （真机每段的 b 都略大于 1 而不是正好 1，就是这个道理）
@@ -2091,11 +2420,68 @@ public class Ledao {
      * @param speed2    配速区间上限对应的速度（m/s，数值大 = 快）
      *                  跑步时每一段都在 [speed, speed2] 里随机取 —— 配速自然起伏
      */
+    /** 当前生效时段的规则最小里程（米）；多时段学校按当前本地时间选段，抽不出就看顶层/默认 2km */
+    static double pickActiveMinDistanceM(JSONObject bd) {
+        try {
+            JSONArray tra = bd.optJSONArray("time_rule_arr");
+            if (tra == null) {
+                JSONObject one = bd.optJSONObject("time_rule_arr");
+                if (one != null) {
+                    tra = new JSONArray();
+                    tra.put(one);
+                }
+            }
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            int sec = cal.get(java.util.Calendar.HOUR_OF_DAY) * 3600
+                    + cal.get(java.util.Calendar.MINUTE) * 60 + cal.get(java.util.Calendar.SECOND);
+            double first = 0;
+            if (tra != null) {
+                for (int i = 0; i < tra.length(); i++) {
+                    JSONObject tr = tra.optJSONObject(i);
+                    if (tr == null) continue;
+                    double v = tr.optDouble("min_distance", 0);
+                    if (v <= 0) continue;
+                    if (first <= 0) first = v;
+                    int st = (int) parseIntSafe(tr.optString("start_time", "0"));
+                    int en = (int) parseIntSafe(tr.optString("end_time", "0"));
+                    boolean in = st == en || (st < en ? (sec >= st && sec <= en) : (sec >= st || sec <= en));
+                    if (in) return v * 1000.0d;
+                }
+            }
+            if (first > 0) return first * 1000.0d;
+            double top = bd.optDouble("min_distance", 0);
+            if (top > 0) return top * 1000.0d;
+        } catch (Throwable ignore) { }
+        return 2000.0d;
+    }
+
     public Result run(double targetKm, double speed, double speed2,
                       double intervalSec, double lat0, double lon0) {
         stopped = false;
         faceMiddleDone = false;      // ★ 每场跑步重置「中途已核验」标志
         faceAtM = 0;                 // ★ 本场刷脸米数每场重抽（读到规则后再算）
+        faceAtList.clear();
+        faceStartStatus = false;
+        faceMiddleStatus = false;
+        faceStopStatus = false;
+        faceStartAtSec = 0L;
+        faceVerifyType = "1";
+        isTimeoutZfb = false;
+        faceTimeoutSec = 0;
+        vibrationNum = 0;
+        vibrationInterval = 0;
+        checkGeetest = 0;
+        checkGeedevice = 0;
+        checkShumeng = 0;
+        checkDeepknow = 0;
+        checkDevice = 0;
+        isCaptureZone = 0;
+        captureConfigRaw = "";
+        captureType = "";
+        captureInterval = "";
+        stopTimeStr = "";
+        runSchoolId = "";
+        runCheck = RunCheckEngine.empty(runMinDistanceM);
         faceOk = false;              // ★ 每场跑步重置「本场真的验过脸」标志
         /* ★★★ 2026-10-10：还要重置身份证那张「上一次核验 id」。
          * 以前漏了这一句 —— 上一场遗留的 run_face_verify_id 会被当成"这条链的开头"
@@ -2403,11 +2789,38 @@ public class Ledao {
                 freeRunStatus = bd.optString("freerun_status", "");
                 captureType = bd.optString("capture_type", "");
                 captureInterval = bd.optString("capture_interval", "");
+                isCaptureZone = bd.optInt("is_capture_zone", 0);
+                JSONObject capCfg = bd.optJSONObject("capture_config");
+                if (capCfg != null && capCfg.length() > 0) {
+                    captureConfigRaw = capCfg.toString();
+                    if (capCfg.has("capture_type")) captureType = capCfg.optString("capture_type", captureType).trim();
+                    if (capCfg.has("capture_interval")) captureInterval = capCfg.optString("capture_interval", captureInterval).trim();
+                }
+                checkGeetest = bd.optInt("is_check_geetest", 0);
+                checkGeedevice = bd.optInt("is_check_geedevice", 0);
+                checkShumeng = bd.optInt("is_check_shumeng", 0);
+                checkDeepknow = bd.optInt("is_check_deepkonw", 0);
+                checkDevice = bd.optInt("is_check_device", 0);
+                gyroscopeType = bd.optString("gyroscope_type", "1").trim();
+                runSchoolId = bd.optString("school_id", runSchoolId);
+                runMinDistanceM = pickActiveMinDistanceM(bd);
                 needFace = "1".equals(bd.optString("is_register_face", "0"))
                         || "1".equals(bd.optString("is_check_face", "0"))
                         || "1".equals(bd.optString("is_face", "0"));
                 faceConfig = bd.optJSONObject("run_face_verify_config") != null
                         ? bd.optJSONObject("run_face_verify_config").toString() : "";
+                /* ★ v5.0.28（2.5/2.6）：run_check 监控计划 → RunCheckEngine */
+                JSONArray rcArr = null;
+                Object rcObj = bd.opt("run_check");
+                if (rcObj instanceof JSONArray) {
+                    rcArr = (JSONArray) rcObj;
+                } else if (rcObj instanceof String && ((String) rcObj).trim().startsWith("[")) {
+                    try { rcArr = new JSONArray((String) rcObj); } catch (Throwable ignore) { }
+                }
+                runCheck = RunCheckEngine.from(rcArr, runMinDistanceM);
+                if (runCheck.hasRules()) {
+                    log.log("      run_check 监控计划 " + runCheck.ruleCount() + " 条 → 收尾按 4.3.3 run_check_res 回传");
+                }
                 zoneRect.clear();
                 JSONArray zr0 = bd.optJSONArray("run_zone_latlng");
                 if (zr0 != null) {
@@ -2430,63 +2843,93 @@ public class Ledao {
                 log.log("      规则：GPS 间距上限 " + gpsMaxDistance + " m；精度阈值 "
                         + gpsPrecStart + "/" + gpsPrecProcess + "/" + gpsPrecLog
                         + "；跑区多边形 " + zoneRect.size() + " 角；抓拍 " + captureType
-                        + "/" + captureInterval + "；自由跑开关 " + freeRunStatus);
+                        + "/" + captureInterval + "（is_capture_zone=" + isCaptureZone + "）；自由跑开关 " + freeRunStatus);
+                if (captureOn()) {
+                    log.log("      ★ 抓拍策略 capture_type=" + captureType + " interval=" + captureInterval
+                            + " → 按官方 Run2/getCaptureStatus 协议查询/回填（"
+                            + (captureTypeInt() == 2 ? "点位事件时间回填 logPoints" : "每 1000m 查询抓拍点") + "）");
+                }
+                String tp = thirdPartyRiskText();
+                if (tp.length() > 0) {
+                    log.log("      ⚠ 第三方/设备校验开关：" + tp
+                            + " —— 本助手未集成对应 SDK，无法生成 gee_token/设备回执；"
+                            + "服务端若强校验可能判无效，已如实提示（不静默忽略）");
+                }
                 if (needFace) {
                     log.log("      ⚠ 服务端要求人脸验证：is_face=" + bd.optString("is_face")
                             + "  config=" + faceConfig);
-                    // ★★★ 2026-10-06 实测更正：以前这里写「本客户端没有相机人脸模块」——
-                    //   现在有了（docs/28）：跑到 middle_distance 就用设置好的自拍去换
-                    //   run_face_verify_id。服务端下发的正是这个：
-                    //   {"middle_status":"1","middle_distance":"600","middle_num":"1",…}
-                    //   （我们上一跑在 569 m 处核验，服务端返回「人脸验证成功！」）
                     JSONObject fc = bd.optJSONObject("run_face_verify_config");
                     if (fc != null) {
                         faceMiddleDistance = (int) parseIntSafe(fc.optString("middle_distance", ""));
                         int mn = (int) parseIntSafe(fc.optString("middle_num", ""));
-                        if (mn > 0) faceMiddleNum = mn;
+                        faceMiddleNum = mn > 0 ? mn : (("1".equals(fc.optString("middle_status", "1"))) ? 1 : 0);
                         // ★ 三个开关照服务端说的来：start_status=1 → 起跑处要验一次；
-                        //   middle_status=1 → 中途再验一次；stop_status=0 → 收尾不用。
-                        //   （09-29 那条**计分**的真机记录正是 start=true, middle=true,
-                        //     stop=false —— 和我们拿到的这套规则逐字对应。）
+                        //   middle_status=1 → 途中按 middle_num 次；stop_status=1 → 收尾验一次（type=1）。
                         faceStartStatus = "1".equals(fc.optString("start_status", "1"));
                         faceMiddleStatus = "1".equals(fc.optString("middle_status", "1"));
                         faceStopStatus = "1".equals(fc.optString("stop_status", "0"));
+                        faceVerifyType = fc.optString("face_verify_type", "1").trim();
+                        faceTimeoutSec = (int) parseIntSafe(fc.optString("timeout_sec", "0"));
+                        vibrationNum = (int) parseIntSafe(fc.optString("vibration_num", "0"));
+                        vibrationInterval = (int) parseIntSafe(fc.optString("vibration_interval", "0"));
+                        if ("2".equals(faceVerifyType)) {
+                            log.log("      ★ 本校 face_verify_type=2（支付宝小程序核验）—— 起跑/途中/跑后自动拉起支付宝，"
+                                    + "按 Run2/updateZfbStatus + Run2/getZfbFaceVerifyRecord 轮询；无需本地照片");
+                        }
                         log.log("      人脸核验规则：开始=" + (faceStartStatus ? "要" : "不要")
                                 + "，中途=" + (faceMiddleStatus ? (faceMiddleNum + " 次，"
-                                + "第 1 次基准 " + faceMiddleDistance + " m（实际米数每场现抽）") : "不要")
-                                + "，收尾=" + (faceStopStatus ? "要" : "不要")
-                                + "，超时=" + fc.optString("timeout_sec") + " s");
+                                + "基准 " + faceMiddleDistance + " m（实际米数每场现抽）") : "不要")
+                                + "，收尾=" + (faceStopStatus ? "要（type=1）" : "不要")
+                                + "，超时=" + fc.optString("timeout_sec") + " s"
+                                + "，震动=" + (vibrationNum > 0 && vibrationInterval > 0
+                                    ? (vibrationNum + " 下 / 每 " + vibrationInterval + " s") : "无"));
                     }
                 }
             }
 
-            /* ★★★ 每一场开跑前抽一次「本场刷脸米数」—— 和真机 `RunHelper.j0()` 同一个公式：
-             *     hi   = 规则里程 × 1000 − 50
-             *     face = middle_distance + rand[0, hi − middle_distance]
-             *   抽不出来（hi < middle）→ 0：整场不弹中途人脸（真机 randomFace=0 同义）。
-             *   以前这里是死写 600 —— 每场都在同一个位置停，这件事本身就能被纵向比对出来。 */
-            if (faceMiddleStatus && faceMiddleDistance > 0) {
-                double ruleMinM = 2000.0;
-                try {
-                    JSONArray tra = bd.optJSONArray("time_rule_arr");
-                    if (tra != null && tra.length() > 0) {
-                        for (int ti = 0; ti < tra.length(); ti++) {
-                            JSONObject tr = tra.optJSONObject(ti);
-                            if (tr == null) continue;
-                            double v = tr.optDouble("min_distance", 0);
-                            if (v > 0) { ruleMinM = v * 1000.0; break; }
+            /* ★★★ v5.0.28（1.6）：每一场开跑前按官方 RunHelper.j0() 抽取全部途中刷脸点。
+             *   middle_num==1：面 = middle_distance + rand[0, hi - middle_distance]
+             *   middle_num>1 ：把 [middle_distance, hi] 均分 n 段，每段在中点 ± max(0.1*段长,100m) 内随机
+             *   （hi = 当前生效时段规则最小里程 × 1000 - 50；抽不出来 → 整场不弹） */
+            faceAtList.clear();
+            faceAtM = 0;
+            if (faceMiddleStatus) {
+                int n = Math.max(1, faceMiddleNum);
+                double ruleMinM = runMinDistanceM > 0 ? runMinDistanceM : 2000.0d;
+                double hi = ruleMinM - 50.0d;
+                double mid = Math.max(0, faceMiddleDistance);
+                if (mid <= hi) {
+                    double span = hi - mid;
+                    if (n == 1) {
+                        faceAtList.add(Double.valueOf(mid + rnd.nextInt((int) span + 1)));
+                    } else {
+                        double seg = span / (double) n;
+                        double dMax = Math.max(0.1d * seg, 100.0d);
+                        for (int fi = 0; fi < n; fi++) {
+                            double center = (fi + 0.5d) * seg + mid;
+                            double lo = Math.max(mid, center - dMax);
+                            double up = Math.min(hi, center + dMax);
+                            double pick;
+                            if (up <= lo) {
+                                pick = center;
+                            } else {
+                                pick = lo + rnd.nextDouble() * (up - lo);
+                            }
+                            faceAtList.add(Double.valueOf(pick));
                         }
+                        Collections.sort(faceAtList);
                     }
-                } catch (Throwable ignore) { }
-                double hi = ruleMinM - 50.0;
-                if (faceMiddleDistance <= hi) {
-                    faceAtM = faceMiddleDistance + rnd.nextInt((int) (hi - faceMiddleDistance) + 1);
+                    if (!faceAtList.isEmpty()) faceAtM = faceAtList.get(0).doubleValue();
+                }
+                StringBuilder fb = new StringBuilder();
+                for (int fi = 0; fi < faceAtList.size(); fi++) {
+                    if (fi > 0) fb.append("、");
+                    fb.append(String.format(Locale.US, "%.0f", faceAtList.get(fi)));
                 }
                 log.log(String.format(Locale.US,
-                        "      ★ 本场刷脸点：%.0f m（服务端基准 %d m，规则里程 %.2f km → 区间 "
-                                + "[%d, %.0f]%s）",
-                        faceAtM, faceMiddleDistance, ruleMinM / 1000.0, faceMiddleDistance, hi,
-                        faceAtM > 0 ? "，每场重抽一个" : " —— 抽不出来，本场不弹"));
+                        "      ★ 本场刷脸点：%s m（服务端基准 %d m × %d 次，当前规则最小里程 %.2f km → 区间 [%d, %.0f]）",
+                        faceAtList.isEmpty() ? "抽不出来" : fb.toString(), faceMiddleDistance, faceMiddleNum,
+                        ruleMinM / 1000.0, faceMiddleDistance, hi));
             }
 
             // ---- 3.2) ★★★ 真正的选点：逐行复刻真机 ya/i0.f()（docs/15）
@@ -2684,84 +3127,14 @@ public class Ledao {
              *   抖动只作用于"没复用预览种子"的新路线；预览与实跑逐点相同这条不变。 */
             double wantM = targetKm * 1000.0 * (0.97 + rnd.nextDouble() * 0.06);
             StringBuilder rnote = new StringBuilder();
-            // ---- 首选：新版路线规划（手画路网上的随机游走，见 RoutePlan）
-            //   ★ 打卡点要按 **point_id** 认，不能按序号 —— 序号是 GetZonePoints
-            //     的返回顺序，换个跑区就全错位了。路网里存的就是 point_id。
-            //   ★ 种子复用条件：服务端指派的就是预览那一对点。
-            //     这时用同一个种子重生成，得到的是和地图上画的**逐点相同**的路线。
-            /* ★★★ 手绘直通：rp 在这里定下来，下面三档（路网游走 / 街道 A* / 样条串点）全部跳过。
-               用户画的那条线是**契约**，不是参考。 */
+            /* ★★★ 手绘直通：界面把路线交进来，引擎不再自己生成（v5.0.28 已移除
+               只服务河北工大旧路网的 RouteNet/RoutePlan 分支）。 */
             if (fixedRoute != null && fixedRoute.size() >= 4) {
                 rp = pathOf(fixedRoute);
                 rnote.setLength(0);
                 rnote.append(String.format(Locale.US,
                         "界面手绘 %d 点 / %.0f m（引擎不再自己生成）", rp.pts.size(), rp.length));
                 log.log("      ★ 用界面手绘的那条线：" + rnote);
-            }
-            if (routeNet != null && keyA >= 0 && keyB >= 0 && keyA < allIds.size() && keyB < allIds.size()) {
-                String pidA = allIds.get(keyA), pidB = allIds.get(keyB);
-                int ia = routeNet.indexOfPid(pidA), ib = routeNet.indexOfPid(pidB);
-                if (ia >= 0 && ib >= 0 && ia != ib) {
-                    int nA = routeNet.cpN[ia], nB = routeNet.cpN[ib];
-                    boolean samePair = routeCpN != null && routeCpN.length >= 2
-                            && ((routeCpN[0] == nA && routeCpN[1] == nB)
-                             || (routeCpN[0] == nB && routeCpN[1] == nA));
-                    // 预览时是 A→B 的方向；真跑这里也按同一个方向喂，才谈得上逐点相同
-                    int uA = samePair ? routeCpN[0] : nA;
-                    int uB = samePair ? routeCpN[1] : nB;
-                    long seed = samePair && routeSeed != 0 ? routeSeed
-                            : (rnd.nextLong() & 0x7FFFFFFFL);
-                    RoutePlan.Opts o = new RoutePlan.Opts();
-                    /* ★★★ 里程目标也要一起复用，光复用种子不够。
-                     *   预览用的是**自动抽的**目标（Lfloor..Lceil 里按 lengthBias 抽），
-                     *   而 planKm 是那条线**四舍五入到 0.1 km 之后**的长度 —— 两者不等。
-                     *   若开跑时把 planKm 当 targetM 传进去，目标一变、游走就变，
-                     *   同一对点同一种子也会得到另一条线（实测 2698.6 m / 2736 点
-                     *   vs 2736.9 m / 2720 点）。
-                     *   所以：**同一对点就原封不动重跑一遍**（种子 + 自动目标都不动），
-                     *   得到逐点相同的一条线，"点开始跑步就跑这一条"才真的成立。
-                     *   服务端换了一对点时，才退而求其次用 planKm 把里程大致对齐。 */
-                    if (!samePair) o.targetM = wantM;
-                    /* ★★★ v1.0.41（用户第 1 条）：打卡点要避开起点 / 终点 / 人脸核验点。
-                     *   人脸核验点落在路线 faceMiddleDistance 米处（服务端下发的是 600），
-                     *   所以只有「这一对不是预览那一对」时才把真实值塞进去 —— 是预览那一对
-                     *   时必须一个参数都不动，否则同一对点同一种子也会生成另一条线，
-                     *   「点开始跑步就跑这一条」就成了假话（PlanCheck ③b 专门盯着这条）。 */
-                    if (!samePair) o.faceM = (int) faceAtM;
-                    long t0 = System.currentTimeMillis();
-                    RoutePlan.Result rr = RoutePlan.generate(routeNet, uA, uB, seed, o);
-                    long ms = System.currentTimeMillis() - t0;
-                    if (rr.ok) {
-                        rp = rr.path;
-                        rnote.append(String.format(Locale.US,
-                                "路网随机游走 起点街口#%d 掉头%d次 目标%.0fm 种子%s %dms",
-                                rr.startNode, rr.backtracks, rr.targetM,
-                                samePair ? "(复用预览)" : "(新抽)", ms));
-                        log.log("      路网随机游走成功：" + rnote);
-                        log.log(String.format(Locale.US,
-                                "        打卡点 %s→%s = 路网序号 #%d/#%d（%s）",
-                                pidA, pidB, uA, uB, samePair ? "与预览同一对 → 同一条线" : "服务端换了一对"));
-                        /* ★ v1.0.41：把三道避让量给用户看一眼 —— 打卡点挤在起点/终点/
-                         *   人脸点旁边，正是会被一眼看穿的那种轨迹。 */
-                        if (rr.punchM.length >= 2) {
-                            double p1 = Math.min(rr.punchM[0], rr.punchM[1]);
-                            double p2 = Math.max(rr.punchM[0], rr.punchM[1]);
-                            String faceStr = o.faceM > 0
-                                    ? String.format(Locale.US, "、离人脸点(%.0f m 处)最近 %.0f m",
-                                            o.faceM, Math.min(Math.abs(p1 - o.faceM),
-                                                              Math.abs(p2 - o.faceM)))
-                                    : "";
-                            log.log(String.format(Locale.US,
-                                    "        ★ 打卡点避让：起点后 %.0f m、终点前 %.0f m%s%s",
-                                    p1, rr.lengthM - p2, faceStr,
-                                    rr.softwhy.length() > 0 ? "　⚠ " + rr.softwhy : ""));
-                        }
-                    } else {
-                        log.log("      ⚠ 新版路线规划失败（" + rr.why + "），回落到旧版");
-                    }
-                } else {
-                    log.log("      ⚠ 打卡点 " + pidA + "/" + pidB + " 不在本路网里，回落到旧版");
-                }
             }
             if (rp == null && roadGrid != null && keyA >= 0 && keyB >= 0) {
                 // 兜底：在校园可跑街道栅格上 A* 出一条**闭环**「只沿街道跑」的路线。
@@ -2840,6 +3213,7 @@ public class Ledao {
              *   暂停多久不由我们定 —— 30~38 m ÷ 3.5~4.5 m/s ≈ 7~11 秒
              *   （真机那次是 14 秒，同一个量级）。 */
             boolean faceInvalid = false;       // 正在「缺口」那一段：不落点、不计里程
+            int faceMidDoneCount = 0;          // ★ v5.0.28：已经完成了几次途中刷脸
             double faceInvalidM = 0;           // 缺口里已经走掉多少米（界面 ② 用）
             double faceGapStartM = 0;          // 缺口起点（路线位置，米）
             double faceGapEndM = 0;            // 走到这个路线位置就恢复记录（米）
@@ -2865,6 +3239,14 @@ public class Ledao {
              *     仍然**全部用 validM**。 */
             double validM = 0;                // 有效里程（m）—— 唯一会被上报的那个数
             double elapsedSec = 0;                        // 已跑时长（速度按时间推进）
+            /* ★ v5.0.29：抓拍策略（capture_type=1 每 1000m 查一次；type=2 收尾回填点位事件时间） */
+            double nextCaptureM = 1000.0d;
+            final String captureStartTime = srvStartTime.length() > 0 ? srvStartTime : String.valueOf(System.currentTimeMillis() / 1000L);
+            if (captureTypeInt() == 1) {
+                try {
+                    queryCapturePoints("起跑", captureStartTime, 0.1d, zoneId, joinKeyIds(keyPts), false, null);
+                } catch (Throwable ignoreCapStart) { }
+            }
             int slowTicks = 0;                // ★ v1.0.25：这一场"被拖长"的拍数（后台被限制的信号）
             /* ★★★ v1.0.30（docs/62）：这一场"被系统冻住"的时间账本。
              *   slowTicks 管的是"这一拍算得慢"（网络慢 / 系统卡一下），
@@ -2888,14 +3270,15 @@ public class Ledao {
              *   暂停完才传照片 —— 于是 distance 比路线几何短那一段（缺口）。
              *   ★ v1.0.44：缺口按距离给（30~38 m），不再按秒给，见下面的状态声明。
              *   2.00 km 那道门几乎不受影响（最多少 38 m），不用预扣。 */
-            if (faceMiddleStatus && faceAtM > 0) {
-                log.log(String.format(Locale.US,
-                        "      ★ 中途刷脸在 %.0f m 处（本场抽的，服务端基准 %d m）：到点**暂停**，"
-                                + "接下来 30~38 m 不落点"
-                                + "（真机点距最大 34.8 m，同一个量级；约 7~11 秒）"
-                                + " —— 轨迹上留一段缺口，那一段算无效里程；"
-                                + "走完才传照片，然后接着跑",
-                        faceAtM, faceMiddleDistance));
+            if (faceMiddleStatus && !faceAtList.isEmpty()) {
+                StringBuilder fl = new StringBuilder();
+                for (int fj = 0; fj < faceAtList.size(); fj++) {
+                    if (fj > 0) fl.append("、");
+                    fl.append(String.format(Locale.US, "%.0f", faceAtList.get(fj)));
+                }
+                log.log("      ★ 中途刷脸共 " + faceAtList.size() + " 次，点位 " + fl
+                        + " m（服务端基准 " + faceMiddleDistance + " m）：到点**暂停**，"
+                        + "每次缺口 30~38 m 不落点（无效里程）；走完才传对应照片，然后接着跑");
             } else if (faceMiddleStatus) {
                 log.log("      ★ 中途刷脸：本场**不会弹**（规则里程太短抽不出点，真机同样不弹）");
             }
@@ -2946,7 +3329,8 @@ public class Ledao {
             //   仍然每次现取 STS（人脸那步的凭证留到收尾会 403，实测过）。
             if (faceStartStatus) {
                 faceTried = true;
-                String fid = runFaceCheck("起跑前（真机时机：进跑步页就验）", "0");
+                faceStartAtSec = System.currentTimeMillis() / 1000L;
+                String fid = runFaceCheck("起跑前（真机时机：进跑步页就验）", "0", "pre");
                 boolean ok = (lastFaceStatus == 1);
                 /* ★★★ 2026-10-10 用户第 1 条：跑前人脸核验的结论要弹到界面上。
                  *
@@ -3174,6 +3558,20 @@ public class Ledao {
                 // ★ 原来这里直接 break —— 末段被整段丢掉，正好压在终点上的那个
                 //   「必过打卡点」就永远命中不了。改成夹到末端，并把这最后一拍跑完。
                 if (totalM > rp.length) totalM = rp.length;
+                /* ★ v5.0.28（2.5/2.6）：run_check 采样（4.3.3 plan 1/4/5/6） */
+                try {
+                    int estSteps = (int) Math.round(totalM / 1.35d);
+                    /* plan 6 用传感器累计里程；无硬件计步时按估算步数 * 1.35m 回推 */
+                    double estSensorM = estSteps * 1.35d;
+                    runCheck.onProgress(totalM, estSteps, (int) Math.round(elapsedSec), estSensorM);
+                } catch (Throwable ignore) { }
+                if (captureTypeInt() == 1 && totalM >= nextCaptureM) {
+                    while (nextCaptureM <= totalM) nextCaptureM += 1000.0d;
+                    try {
+                        queryCapturePoints("每 1000m", captureStartTime, validM / 1000.0d,
+                                zoneId, joinKeyIds(keyPts), false, null);
+                    } catch (Throwable ignoreCapTick) { }
+                }
                 pos = rp.at(totalM);
                 StringBuilder hit = new StringBuilder();
                 // ★★★ 打卡判定 —— **只认本场分配的那几个点（keyPts，2 个或更多）**。
@@ -3287,7 +3685,8 @@ public class Ledao {
                             sVal = vCruise * faceSpeedMul(tS - faceResumeAtSec,
                                     faceResumeRampSec, faceResumeMulMin);
                         }
-                        samples.add(new double[]{pLat, pLon, sVal, cumV, tS});
+                        // v5.0.33：第 6 位 = 无效里程缺口起点标记（1=缺口起点，写轨迹时落 "p":1）
+                        samples.add(new double[]{pLat, pLon, sVal, cumV, tS, 0});
                         /* ★★★ v1.0.58：截图上的折线**就用这些上传点**（每 2~3 秒一个、
                          *   点距 8~12 m），不再"一拍一个点"。以前一拍（6 秒 / 20 m）
                          *   才落一个点，画出来比上传轨迹稀一半，截图上的折角跟轨迹文件对不上；
@@ -3391,8 +3790,12 @@ public class Ledao {
                 //
                 //   照抄真机：type=2，带上开始那次的 run_face_verify_id 把链串起来。
                 //   非致命 —— 失败只记日志，收尾照跑（便于看服务端到底怎么判）。
-                if (faceMiddleStatus && !faceMiddleDone && faceAtM > 0 && totalM >= faceAtM) {
-                    faceMiddleDone = true;
+                if (faceMiddleStatus && !faceInvalid && faceMidDoneCount < faceAtList.size()
+                        && totalM >= faceAtList.get(faceMidDoneCount).doubleValue()) {
+                    final double faceAtNow = faceAtList.get(faceMidDoneCount).doubleValue();
+                    final int faceNo = faceMidDoneCount + 1;
+                    faceAtM = faceAtNow;
+                    faceMiddleDone = false;
                     /* ★★★ v1.0.43（用户第 31 轮：「我所想要的就是缺口的效果」）。
                      *
                      * 这一版**照真机那样暂停**，不再"顺着路跑一小段"：
@@ -3414,12 +3817,17 @@ public class Ledao {
                      * 白白多一条自家样本里没有的特征，所以收回来了。 */
                     double gapWant = 30.0 + rnd.nextDouble() * 8.0;        // 30~38 m
                     faceGapStartM = totalM;
+                    /* ★ v5.0.33：给缺口起点打标 —— 这一拍（s2=nSub）刚落的采样正好在 totalM，
+                     *   让 buildTrackJson() 在这个点写 "p":1（对齐 4.3.3 的暂停断点）。
+                     *   官方详情页 b.r() 遇 p==1 就把它到下一点画成 #999999 灰虚线，
+                     *   即用户要的「无效里程」效果。 */
+                    if (!samples.isEmpty()) samples.get(samples.size() - 1)[5] = 1;
                     faceGapEndM = Math.min(rp.length, totalM + gapWant);
                     faceInvalid = true;
                     faceInvalidM = 0;
                     log.log(String.format(Locale.US,
-                            "      ★ ① 弹扫脸：跑到 %.0f m（本场抽到 %.0f m 处）—— **暂停**，先不传照片",
-                            totalM, faceAtM));
+                            "      ★ ① 弹扫脸：跑到 %.0f m（途中第 %d/%d 次，本场抽到 %.0f m 处）—— **暂停**，先不传照片",
+                            totalM, faceNo, faceAtList.size(), faceAtNow));
                     log.log(String.format(Locale.US,
                             "      ★ ② 缺口：%.0f → %.0f m 这一段**不落一个点**（%.1f m，"
                                     + "人还在往前走），走完才传照片",
@@ -3439,11 +3847,18 @@ public class Ledao {
                             "      ★ ③ 上传照片：缺口 %.0f m（路线 %.0f m 处接上，有效里程 %.0f m）"
                                     + "—— 现在把照片传上去（type=2）…",
                             faceGapM, faceGapEndM, validM));
+                    int midNo = faceMidDoneCount + 1;
+                    String slotKey = "mid" + midNo;
                     String mid = runFaceCheck(
-                            String.format(Locale.US, "中途（type=2，本场 %.0f m 处）", faceAtM), "2");
+                            String.format(Locale.US, "中途（type=2，第 %d/%d 次，本场 %.0f m 处）",
+                                    midNo, faceAtList.size(), faceAtM), "2", slotKey);
+                    faceMidDoneCount = midNo;
+                    if (faceMidDoneCount >= faceAtList.size()) {
+                        faceMiddleDone = true;
+                    }
                     if (mid.length() > 0) {
                         faceVerifyId = mid;
-                        faceResult = "中途核验 id=" + mid;
+                        faceResult = "中途核验(" + midNo + "/" + faceAtList.size() + ") id=" + mid;
                     } else {
                         log.log("      ⚠ 中途人脸核验没拿到 id —— 收尾大概率仍是 59");
                     }
@@ -3708,6 +4123,23 @@ public class Ledao {
             } else if (faceOk) {
                 log.log("      ✅ 本场人脸核验真的通过过（至少一次 status==1）");
             }
+            /* ★ v5.0.29：抓拍收尾 ——
+               capture_type=2：Run2/getCaptureStatus（start_time/distance/game_id/point_ids）
+                               取服务端 CapturePointItem.event_time，回填 keyPts 时间戳；
+               is_capture_zone=1：再查一次收尾缺拍（used_time/end_time/distance/game_id），日志告警。 */
+            if (captureOn()) {
+                try {
+                    if (captureTypeInt() == 2) {
+                        queryCapturePoints("收尾回填", captureStartTime, validM / 1000.0d,
+                                zoneId, joinKeyIds(keyPts), true, keyPts);
+                    }
+                } catch (Throwable ignoreCapStop) { }
+                try {
+                    if (isCaptureZone == 1) {
+                        queryCaptureFinish(captureStartTime, used, t1, validM / 1000.0d, zoneId);
+                    }
+                } catch (Throwable ignoreCapFinish) { }
+            }
             // ★★★ 生成 logPoints —— **固定 point_num 条**，与真机 i0.b() 逐字段对齐。
             //   金样本实证（docs/21 §3.2 + docs/22）：
             //     打到的点：time = 打卡时刻(epoch 秒)，distance = 打卡那刻的累计里程(km)，
@@ -3787,11 +4219,17 @@ public class Ledao {
                 log.log("      !! " + res.message);
                 return res;
             }
+            int pGap = 0;
+            for (int pi = 0; pi < samples.size() - 1; pi++) {
+                double[] psp = samples.get(pi);
+                if (psp.length > 5 && psp[5] != 0) pGap++;
+            }
             log.log(String.format(Locale.US,
                     "      轨迹 %d 个 GPS 点 + 1 收尾点；b/c 分段 %d 条；"
                     + "Σb≈%.4f km = 上报里程（其中 %.0f m 是无效里程，真机同样是几何>上报）"
-                    + "；跨度 %.0f 秒;  末尾带 p:1",
-                    samples.size(), marks, distKm, invalidM, lastT - firstT));
+                    + "；跨度 %.0f 秒;  带 p:1 的点 %d 个（缺口起点 %d + 末尾 1）",
+                    samples.size(), marks, distKm, invalidM, lastT - firstT,
+                    pGap + 1, pGap));
             /* ★★★ v1.0.56：末段 b/c 当场打出来。
              *   乐跑详情页那行「最后不足一公里, 配速 xx'yy"」读的就是这一条 ——
              *   以前只有跑完把轨迹反解出来才知道它对不对（2026-10-28 那场就是这么发现的：
@@ -3912,6 +4350,23 @@ public class Ledao {
             AppLog.add("screenOn:true");
             uploadAppLog(sts, day);
 
+            /* ★ v5.0.28（1.6）：stop_status=1 的学校，结束跑步前补跑后核验（type=1，照片 face_post.jpg，
+               带链上最后一枚 run_face_verify_id）。失败不拦收尾，服务端会按实际核验链判。 */
+            if (faceStopStatus) {
+                log.log("      ★ 跑后刷脸（stop_status=1）：结束前核验一次（type=1）…");
+                String postId = runFaceCheck("跑后（结束时，type=1）", "1", "post");
+                if (postId.length() > 0) {
+                    faceVerifyId = postId;
+                    faceResult = "跑后核验 id=" + postId;
+                } else if (lastFaceId.length() > 0) {
+                    faceVerifyId = lastFaceId;
+                }
+                if (lastFaceStatus != 1) {
+                    log.log("      ⚠ 跑后刷脸没通过（status=" + lastFaceStatus
+                            + "）—— 继续收尾，服务端可能判 59");
+                }
+            }
+
             String stepInfo = perStep(used, validM);
             int stepNum = 0;
             try { JSONArray sl = new JSONObject(stepInfo).getJSONArray("list");
@@ -3993,50 +4448,62 @@ public class Ledao {
             //   这里不再重复 put —— 重复 put 会让字段集偏移。
             fin.put("distance", dist2);
             fin.put("end_time", String.valueOf(t1));
-            // ★★★ start_time —— 2026-10-07 补回。真机必发此字段；漏了它服务端直接
-            //   回 {"status":100,"info":"上传数据失败"}（不是签名错、也不是字段名错）。
-            //   值取起跑那次 getTimestampV278 的服务端 ts（真机口径），拿不到才退回本地 t0。
             fin.put("start_time", srvStartTime.length() > 0 ? srvStartTime : String.valueOf(t0));
-            // 真机实测值就是 3009（不是空串！）。它是「截图/照片」那条链路的返回码，
-            // 发空等于宣称那一步没发生过。
-            fin.put("error_code", "3009");
+            /* ★ v5.0.28（2.5）：error_code 不再写死 3009 —— 按官方 n2 口径现判：
+               系统代理 3009 / root·调试 4004 / 虚拟空间 4005；都没命中就不发该键。 */
+            String errCode = detectErrorCode();
+            if (errCode.length() > 0) fin.put("error_code", errCode);
             fin.put("file_img", imgKey);
             fin.put("game_id", zoneId);
             fin.put("gee_token", "");
             fin.put("ip", localIp);
-            // 真机发数字 1（不是字符串 "true"）。类型在 JSON 里可见，服务端按 int 解。
             fin.put("is_running_area_valid", areaValid ? "1" : "0");
-            fin.put("is_timeout_zfb", "0");
+            fin.put("is_timeout_zfb", isTimeoutZfb ? "1" : "0");
             fin.put("log_data", logPts.toString());
-            // ★★★ 收尾这里的 lpi1 与跑步中那三个接口**含义不同** —— 实测证据：
-            //   · 跑步中（beforeRunV260 / setRunLocationRecord / getOssSts）：
-            //       lpi1 = 108 字符 Base64(AES(umid + md5hex(请求里那个 timestamp)))
-            //              （真机用 Base64.DEFAULT 折行 → 解出来 110 字符含 2 个 \n；
-            //                本体是 108。scripts/lpi1_len_check.py 已逐字节证实）
-            //   · 收尾（stopRunV278）：lpi1 = **32 位 hex**，等于**带 game_id+point_ids
-            //       那次** `Run/getTimestampV278` 下发的 `str`（见上面 [3.9/6] 那段）。
-            //     真机 id=4556 → id=5252 实证：
-            //       登记 data.str = a39b2327075e1d4c0c356a2e86b4d3a9
-            //       收尾 lpi1     = a39b2327075e1d4c0c356a2e86b4d3a9   ← 同一个值
-            //   而 record_str 是**另一个值**（真机那次 693e49ef…），起跑定下、原样报回。
-            fin.put("lpi1", freshStr);
-            fin.put("mac", "02:00:00:00:00:00");            // 真机实测值（Android 10 起固定）
-            fin.put("newMobileDeviceId", "");               // 真机两次都是空串
-            fin.put("pass_effective_num", "0");             // 真机实测 0，照样计分
-            fin.put("pass_total", String.valueOf(zonePointTotal));   // 跑区**总**打卡点数
+            /* ★ v5.0.28（3.2/2.5）：动态 lpX 不再由 fin 写死；params() 按
+               lpFieldName(mobileModel, timestamp) 注入，值 = 登记 str（stopTimeStr）。
+               record_str 按 4.3.3 公式：md5(school_id + uid + timeStr + X8[uid % 10])。 */
+            String timeStr = freshStr;
+            stopTimeStr = timeStr;
+            String mySchoolId = ident.get("school_id");
+            if (mySchoolId == null || mySchoolId.trim().length() == 0) mySchoolId = runSchoolId;
+            String myUid = ident.get("uid");
+            String recStr = recordStr(mySchoolId, myUid, timeStr);
+            fin.put("mac", deviceMac());                    // Android 10 非系统应用拿不到真实 MAC → 02:00:00:00:00:00
+            String newDev = ident.get("newMobileDeviceId");
+            fin.put("newMobileDeviceId", newDev == null ? "" : newDev);
+            fin.put("pass_effective_num", "0");
+            fin.put("pass_total", String.valueOf(zonePointTotal));
             fin.put("record_file", key);
-            fin.put("record_img", "");                      // 真机实测空串，照样计分
-            fin.put("record_str", freshStr);
-            fin.put("run_check_res", "[]");
-            fin.put("run_face_verify_id", faceVerifyId);
+            fin.put("record_img", "");
+            fin.put("record_str", recStr);
+            fin.put("run_check_res", runCheck.toJson(myUid));
+            /* 官方 d.java:508-512：face_verify_id 为空时发固定占位 "1231231231231"，不是 "0" */
+            String faceForStop = faceVerifyId;
+            if (faceForStop == null || faceForStop.length() == 0 || "0".equals(faceForStop)) {
+                faceForStop = "1231231231231";
+            }
+            fin.put("run_face_verify_id", faceForStop);
             fin.put("step_info", stepInfo);
             fin.put("step_num", String.valueOf(stepNum));
             fin.put("term_id", termId);
             fin.put("used_time", String.valueOf(used));
-            log.log("      stopRun 字段 " + fin.size() + " 个（真机基线 37）；log_data="
-                    + logPts.length() + " 条；lpi1=" + trim(freshStr, 12) + "…；"
+            /* 4.3.3 条件字段：只有拿到值才发（与官方 addBodyParameter 条件一致） */
+            String oaid = ident.get("oaid");
+            if (oaid != null && oaid.trim().length() > 0) fin.put("oaid", oaid.trim());
+            String simSign = ident.get("sim_sign");
+            if (simSign != null && simSign.trim().length() > 0) fin.put("sim_sign", simSign.trim());
+            String simCode = ident.get("sim_code");
+            if (simCode != null && simCode.trim().length() > 0) fin.put("sim_code", simCode.trim());
+            /* 官方 d.java:508-512 无条件发 start_time_face（没验过就是 0）与 is_timeout_zfb */
+            fin.put("start_time_face", String.valueOf(faceStartAtSec > 0L ? faceStartAtSec : 0L));
+            String lpKey = lpFieldName(ident.get("mobileModel"), String.valueOf(System.currentTimeMillis() / 1000));
+            log.log("      stopRun 字段 " + fin.size() + " 个（4.3.3 基线 37 + 条件字段）；log_data="
+                    + logPts.length() + " 条；动态 " + lpKey + "=登记 str" + trim(timeStr, 12) + "…；"
+                    + "record_str=" + trim(recStr, 12) + "…；run_face_verify_id=" + faceForStop
+                    + "；run_check_res=" + trim(fin.get("run_check_res"), 80) + "；"
                     + "is_running_area_valid=" + (areaValid ? "1" : "0")
-                    + "；pass_total=" + zonePointTotal);
+                    + "；error_code=" + (errCode.length() > 0 ? errCode : "（无）"));
             // ★★★ 白名单：真机 stopRunV278 只有这 37 个键（+sign）。签名覆盖整个参数表，
             //   而 ident 里多带着 access_token / refresh_token（真机从不在这条接口发它们）。
             //   不裁掉就等于用了一个和真机不同的签名口径。
@@ -4078,13 +4545,15 @@ public class Ledao {
                 //     明文 form + 签名B + lpi0
                 //   规则里 gyroscope_type="1"，这个接口又专门加了 lpi0 保护 ——
                 //   八成就是「防代步/防模拟器」那条流水线，缺了它成绩可能不算数。
-                if (res.recordId.length() > 0) {
+                if (res.recordId.length() > 0 && !"0".equals(gyroscopeType)) {
                     log.log("[7/7] Run2/gyroscope 上传陀螺仪关联（明文 + 签名B + lpi0）…");
                     TreeMap<String, String> gy = new TreeMap<>();
                     gy.put("gyroscope_file", senKey);
                     gy.put("record_id", res.recordId);
                     JSONObject gr = call("Run2/gyroscope", gy, 1, true);
                     log.log("      " + trim(gr.toString(), 260));
+                } else if (res.recordId.length() > 0) {
+                    log.log("      gyroscope_type=0 —— 本校规则不要陀螺仪，跳过 Run2/gyroscope");
                 } else {
                     log.log("      ⚠ 没拿到 record_id，跳过 Run2/gyroscope");
                 }
@@ -4168,20 +4637,33 @@ public class Ledao {
      * @return run_face_verify_id；失败返回 ""
      */
     private String runFaceCheck(String phase) {
-        return runFaceCheck(phase, "0");
+        return runFaceCheck(phase, "0", "pre");
+    }
+
+    private String runFaceCheck(String phase, String type) {
+        String slot = "0".equals(type) ? "pre" : ("1".equals(type) ? "post" : "mid1");
+        return runFaceCheck(phase, type, slot);
     }
 
     /**
-     * @param phase 日志里显示这次核验的时机
-     * @param type  服务端要的核验类型（见 facesType 注释）
+     * @param phase   日志里显示这次核验的时机
+     * @param type    服务端要的核验类型：0=跑前 / 2=途中 / 1=跑后
+     * @param slotKey 照片槽：pre / mid1..midN / post
      * @return run_face_verify_id；失败返回 ""
      */
-    private String runFaceCheck(String phase, String type) {
+    private String runFaceCheck(String phase, String type, String slotKey) {
         try {
             log.log("      [人脸] " + phase + " …");
-            JSONObject sts = fetchSts("人脸核验/" + phase);
-            if (sts == null) return "";
-            String id = doFaceVerify(sts, lastFaceId, type);
+            vibrateFaceReminder(phase);
+            String id;
+            if ("2".equals(faceVerifyType)) {
+                /* ★ v5.0.29：官方 face_verify_type=2 走支付宝小程序，不拍本地照片/不调 Run2/faceVerify */
+                id = runAlipayFaceCheck(phase, type, slotKey);
+            } else {
+                JSONObject sts = fetchSts("人脸核验/" + phase);
+                if (sts == null) return "";
+                id = doFaceVerify(sts, lastFaceId, type, slotKey);
+            }
             // ★ 只有 status==1 才算「本场验过脸」。id 照样往下传（真机
             //   `if (!TextUtils.isEmpty(this.d)) addBodyParameter("run_face_verify_id", this.d)`
             //   也是有什么传什么），但**是否真的通过**必须单独记下来。
@@ -4197,6 +4679,340 @@ public class Ledao {
             log.log("      ⚠ 人脸核验异常（" + phase + "，继续跑）：" + t);
             return "";
         }
+    }
+
+    private static String joinKeyIds(List<LogPt> keyPts) {
+        StringBuilder sb = new StringBuilder();
+        if (keyPts != null) {
+            for (int i = 0; i < keyPts.size(); i++) {
+                LogPt p = keyPts.get(i);
+                if (p == null) continue;
+                if (sb.length() > 0) sb.append(',');
+                sb.append(p.id);
+            }
+        }
+        return sb.toString();
+    }
+
+    public int captureIntervalSec() {
+        try {
+            int v = (int) Double.parseDouble(captureInterval == null ? "" : captureInterval.trim());
+            return v > 0 ? v : 60;
+        } catch (Throwable t) {
+            return 60;
+        }
+    }
+
+    /** 官方 t.M2/q3/b2：Run2/getCaptureStatus（start_time/distance/game_id/point_ids 或 used_time/end_time/distance/game_id） */
+    private JSONObject queryCapturePoints(String why, String startTime, double distanceKm,
+                                          String zoneId, String pointIds, boolean applyToLogs,
+                                          List<LogPt> keyPts) {
+        try {
+            TreeMap<String, String> p = new TreeMap<>();
+            p.put("start_time", startTime == null ? "" : startTime);
+            p.put("distance", String.format(Locale.US, "%.2f", distanceKm));
+            p.put("game_id", zoneId == null ? "" : zoneId);
+            p.put("point_ids", pointIds == null ? "" : pointIds);
+            JSONObject r = call("Run2/getCaptureStatus", p, 0);
+            int st = r == null ? 0 : r.optInt("status", 0);
+            JSONObject wrap = r == null ? null : r.optJSONObject("data");
+            JSONArray arr = wrap == null ? null : wrap.optJSONArray("data");
+            if (arr == null && r != null && r.opt("data") instanceof JSONArray) {
+                arr = r.optJSONArray("data");
+            }
+            log.log("      [抓拍] " + why + " getCaptureStatus status=" + st
+                    + " d=" + String.format(Locale.US, "%.2f", distanceKm) + " km"
+                    + (wrap != null ? (" miss_num=" + wrap.optInt("miss_num", 0)
+                        + " miss_site_num=" + wrap.optInt("miss_site_num", 0)
+                        + " capture_num=" + wrap.optInt("capture_num", 0)) : "")
+                    + " 列表=" + (arr == null ? 0 : arr.length())
+                    + (st == 1 ? "" : (" info=" + (r == null ? "null" : r.optString("info", "")) + " raw=" + trim(String.valueOf(r), 220))));
+            if (st == 1 && applyToLogs && arr != null && keyPts != null) {
+                applyCaptureTimes(arr, keyPts);
+            }
+            return r;
+        } catch (Throwable t) {
+            log.log("      [抓拍] " + why + " 查询异常：" + t);
+            return null;
+        }
+    }
+
+    /** 官方 f.B2：把 CapturePointItem.event_time 在 capture_interval 内回填到对应点位 timestamp */
+    private void applyCaptureTimes(JSONArray arr, List<LogPt> keyPts) {
+        int interval = captureIntervalSec();
+        int changed = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String pid = o.optString("point_id", "").trim();
+            long ev = parseEventTimeSec(o.optString("event_time", ""));
+            if (pid.length() == 0 || ev <= 0L) continue;
+            for (int j = 0; j < keyPts.size(); j++) {
+                LogPt kp = keyPts.get(j);
+                if (kp == null || kp.timestamp <= 0L || !pid.equals(kp.id)) continue;
+                long diff = Math.abs(ev - kp.timestamp);
+                if (diff < interval) {
+                    log.log("      [抓拍] 回填点位 " + pid + " 时间 " + kp.timestamp
+                            + " → " + ev + "（差 " + diff + " s < " + interval + " s）");
+                    kp.timestamp = ev;
+                    changed++;
+                }
+            }
+        }
+        if (changed == 0) {
+            log.log("      [抓拍] 服务端未返回可回填的抓拍点时间（或与当前点位时间差 ≥ " + interval + " s）");
+        }
+    }
+
+    private static long parseEventTimeSec(String s) {
+        if (s == null || s.trim().length() == 0) return 0L;
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+            return fmt.parse(s.trim()).getTime() / 1000L;
+        } catch (Throwable t) {
+            try {
+                double d = Double.parseDouble(s.trim());
+                return d > 100000000000L ? (long) (d / 1000.0d) : (long) d;
+            } catch (Throwable ignore) {
+                return 0L;
+            }
+        }
+    }
+
+    /** 官方 t.b2：收尾 Run2/getCaptureStatus（start_time/used_time/end_time/distance/game_id） */
+    private JSONObject queryCaptureFinish(String startTime, long usedSec, long endTime,
+                                          double distanceKm, String zoneId) {
+        try {
+            TreeMap<String, String> p = new TreeMap<>();
+            p.put("start_time", startTime == null ? "" : startTime);
+            p.put("used_time", String.valueOf(usedSec));
+            p.put("end_time", String.valueOf(endTime));
+            p.put("distance", String.format(Locale.US, "%.2f", distanceKm));
+            p.put("game_id", zoneId == null ? "" : zoneId);
+            JSONObject r = call("Run2/getCaptureStatus", p, 0);
+            int st = r == null ? 0 : r.optInt("status", 0);
+            JSONObject d = r == null ? null : r.optJSONObject("data");
+            int miss = d == null ? -1 : d.optInt("miss_num", -1);
+            int missSite = d == null ? -1 : d.optInt("miss_site_num", -1);
+            log.log("      [抓拍] 收尾 getCaptureStatus status=" + st
+                    + " miss_num=" + miss + " miss_site_num=" + missSite);
+            if (st == 1 && miss > 0) {
+                log.log("      ⚠ [抓拍] 服务端说还缺 " + miss + " 次抓拍 —— 本次成绩可能无效");
+            }
+            return r;
+        } catch (Throwable t) {
+            log.log("      [抓拍] 收尾查询异常：" + t);
+            return null;
+        }
+    }
+
+    /** ★ v5.0.29：到刷脸点时按 vibration_num / vibration_interval 震动提醒（非阻塞） */
+    private void vibrateFaceReminder(String phase) {
+        try {
+            long[] pat = vibrationPattern(vibrationNum, vibrationInterval);
+            if (pat.length == 0) return;
+            android.content.Context ctx = com.ledao.univ.AppCtx.get();
+            if (ctx == null) return;
+            Object svc = ctx.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+            if (!(svc instanceof android.os.Vibrator)) return;
+            ((android.os.Vibrator) svc).vibrate(pat, -1);
+            log.log("      [人脸] 📳 震动提醒 " + Math.min(vibrationNum, 20)
+                    + " 下 / 间隔 " + vibrationInterval + " s（" + phase + "）");
+        } catch (Throwable t) {
+            log.log("      [人脸] 震动提醒没生效：" + t);
+        }
+    }
+
+    /**
+     * ★ v5.0.29：face_verify_type=2 的支付宝小程序核验（对齐官方
+     * MapRunActivity.jumpToAlipayMiniProgram / checkFace / z2 / S2）：
+     *   1) Run2/updateZfbStatus {status:1, start_time:T}
+     *   2) 拉起 alipays://platformapi/startapp?appId=2021006131634466&...&query=data=<AES>
+     *   3) Run2/updateZfbStatus {status:2, start_time:T}
+     *   4) 每 2s 轮询 Run2/getZfbFaceVerifyRecord {position, start_time:T}，匹配 status：
+     *        1=通过 → updateZfbStatus 9；3=超时或到期 → updateZfbStatus 8 且 is_timeout_zfb=true
+     *   5) 不传本地照片、不调 Run2/faceVerify；成功后沿用链上最后一枚 run_face_verify_id
+     */
+    private String runAlipayFaceCheck(String phase, String type, String slotKey) {
+        int position = "0".equals(type) ? 0 : ("1".equals(type) ? 1 : 2);
+        int posNum = 1;
+        if (position == 2) {
+            try {
+                String digits = slotKey == null ? "" : slotKey.replaceAll("[^0-9]", "");
+                if (digits.length() > 0) posNum = Math.max(1, Integer.parseInt(digits));
+            } catch (Throwable ignore) { }
+        }
+        try {
+            android.content.Context ctx = com.ledao.univ.AppCtx.get();
+            if (ctx == null || !isAlipayInstalled(ctx)) {
+                lastFaceStatus = -2;
+                lastFaceInfo = "未检测到支付宝客户端（com.eg.android.AlipayGphone）";
+                log.log("      ⚠ [支付宝人脸] " + lastFaceInfo + " —— 安装支付宝后再跑");
+                return "";
+            }
+            long faceTimeSec = System.currentTimeMillis() / 1000L;
+            if (position == 0) {
+                faceStartAtSec = faceTimeSec;
+            }
+            zfbStatus(1, faceTimeSec);
+            boolean launched = launchAlipayFace(ctx, position, posNum, faceTimeSec, faceTimeoutSec);
+            zfbStatus(2, faceTimeSec);
+            int waitSec = faceTimeoutSec > 0 ? faceTimeoutSec : 120;
+            long deadline = System.currentTimeMillis() + waitSec * 1000L;
+            log.log("      [支付宝人脸] position=" + position + " position_num=" + posNum
+                    + " face_time=" + faceTimeSec + " 最多等 " + waitSec + " s"
+                    + (launched ? "（已拉起支付宝，完成核验后回到助手即可）"
+                                : "（自动拉起失败，请手动切到支付宝完成核验）"));
+            long lastLog = 0L;
+            while (!stopped && System.currentTimeMillis() < deadline) {
+                JSONObject rr = zfbFetchRecord(position, faceTimeSec);
+                int rs = rr == null ? 0 : rr.optInt("status", 0);
+                if (rs == 1) {
+                    int matched = zfbRecordStatus(rr.optJSONArray("data"), position, faceTimeSec);
+                    if (matched == 1) {
+                        zfbStatus(9, faceTimeSec);
+                        isTimeoutZfb = false;
+                        lastFaceStatus = 1;
+                        lastFaceInfo = "支付宝人脸核验通过";
+                        log.log("      [支付宝人脸] ✅ 通过（position=" + position
+                                + "，face_time=" + faceTimeSec + "）");
+                        return lastFaceId;
+                    }
+                    if (matched == 3) {
+                        zfbStatus(8, faceTimeSec);
+                        isTimeoutZfb = true;
+                        lastFaceStatus = 3;
+                        lastFaceInfo = "支付宝人脸验证超时";
+                        log.log("      [支付宝人脸] ⚠ 服务端标记超时（status=3）");
+                        return "";
+                    }
+                    long nowLog = System.currentTimeMillis();
+                    if (nowLog - lastLog > 10000L) {
+                        lastLog = nowLog;
+                        log.log("      [支付宝人脸] 等待核验结果…（" + trim(rr.toString(), 180) + "）");
+                    }
+                } else if (rs == 101 || rs == 102) {
+                    lastFaceStatus = rs;
+                    lastFaceInfo = rr.optString("info", "会话失效");
+                    log.log("      [支付宝人脸] ❌ 会话失效 status=" + rs);
+                    return "";
+                }
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            zfbStatus(8, faceTimeSec);
+            if (stopped) {
+                lastFaceStatus = 0;
+                lastFaceInfo = "已手动停止，支付宝核验未完成";
+            } else {
+                isTimeoutZfb = true;
+                lastFaceStatus = 3;
+                lastFaceInfo = launched ? "支付宝人脸验证超时" : "无法自动拉起支付宝，核验超时";
+            }
+            log.log("      ⚠ [支付宝人脸] " + lastFaceInfo + "（" + phase + "，face_time=" + faceTimeSec + "）");
+            return "";
+        } catch (Throwable t) {
+            lastFaceStatus = -2;
+            lastFaceInfo = "支付宝核验异常：" + t;
+            log.log("      ⚠ [支付宝人脸] 异常：" + t);
+            return "";
+        }
+    }
+
+    private static boolean isAlipayInstalled(android.content.Context ctx) {
+        try {
+            ctx.getPackageManager().getPackageInfo("com.eg.android.AlipayGphone", 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 官方 jumpToAlipayMiniProgram：alipays://...&query=data=<AES(json)> */
+    private boolean launchAlipayFace(android.content.Context ctx, int position, int posNum,
+                                     long faceTimeSec, int timeoutSec) {
+        try {
+            JSONObject j = new JSONObject();
+            String uid = ident.get("uid");
+            j.put("uid", uid == null ? "" : uid);
+            j.put("start_time", faceTimeSec);
+            j.put("position", position);
+            j.put("position_num", posNum);
+            if (position == 2 && timeoutSec > 0) {
+                j.put("expire_time", faceTimeSec + timeoutSec);
+            }
+            String token = ident.get("token");
+            if (token == null || token.length() == 0) token = ident.get("access_token");
+            j.put("token", token == null ? "" : token);
+            String schoolId = ident.get("school_id");
+            j.put("school_id", schoolId == null ? "" : schoolId);
+            String enc = zfbEncrypt(j.toString());
+            String uri = "alipays://platformapi/startapp?appId=" + ZFB_APP_ID
+                    + "&thirdPartSchema=lptiyu://&page="
+                    + URLEncoder.encode("pages/login/index", "UTF-8")
+                    + "&query=data=" + URLEncoder.encode(enc, "UTF-8");
+            android.content.Intent intent = new android.content.Intent(
+                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri));
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            log.log("      ⚠ [支付宝人脸] 拉起支付宝失败：" + t);
+            return false;
+        }
+    }
+
+    private void zfbStatus(int status, long faceTimeSec) {
+        try {
+            TreeMap<String, String> p = new TreeMap<>();
+            p.put("status", String.valueOf(status));
+            p.put("start_time", String.valueOf(faceTimeSec));
+            JSONObject r = call("Run2/updateZfbStatus", p, 0);
+            log.log("      [支付宝人脸] updateZfbStatus status=" + status
+                    + " → " + trim(r == null ? "null" : r.toString(), 200));
+        } catch (Throwable t) {
+            log.log("      [支付宝人脸] updateZfbStatus(" + status + ") 异常：" + t);
+        }
+    }
+
+    private JSONObject zfbFetchRecord(int position, long faceTimeSec) {
+        try {
+            TreeMap<String, String> p = new TreeMap<>();
+            p.put("position", String.valueOf(position));
+            p.put("start_time", String.valueOf(faceTimeSec));
+            return call("Run2/getZfbFaceVerifyRecord", p, 0);
+        } catch (Throwable t) {
+            log.log("      [支付宝人脸] getZfbFaceVerifyRecord 异常：" + t);
+            return null;
+        }
+    }
+
+    /** 在 Result<List<FaceResponse>> 的 data 数组里按 start_time 找匹配记录，返回 status；找不到 -1 */
+    public static int zfbRecordStatus(JSONArray data, int position, long faceTimeSec) {
+        if (data == null) return -1;
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject o = data.optJSONObject(i);
+            if (o == null) continue;
+            long st = 0L;
+            try {
+                String s = o.optString("start_time", "").trim();
+                if (s.length() > 0) st = (long) Double.parseDouble(s);
+            } catch (Throwable ignore) { }
+            boolean hasPos = o.has("position");
+            if (st == faceTimeSec && (!hasPos || o.optInt("position", position) == position)) {
+                return o.optInt("status", 0);
+            }
+            /* 兼容服务端把 start_time 回成 0/缺字段但只返回一条本位置记录 */
+            if ((st == 0L || !o.has("start_time")) && hasPos && o.optInt("position", -1) == position
+                    && data.length() == 1) {
+                return o.optInt("status", 0);
+            }
+        }
+        return -1;
     }
 
     /**
@@ -4288,6 +5104,10 @@ public class Ledao {
                 log.log("      ⚠ 照片读不完整（" + photo.length() + " 字节）—— 不拿它去问服务端");
                 return null;
             }
+            String uidNow = ident.get("uid");
+            if (uidNow != null && uidNow.trim().length() > 0) {
+                jpg = addFaceExif(jpg, uidNow.trim(), photo.getParentFile());
+            }
             String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
             String key = "Public/Upload/pic/face_verify/" + day + "/"
                     + (1 + rnd.nextInt(999)) + "/" + UUID.randomUUID() + ".jpg";
@@ -4319,11 +5139,11 @@ public class Ledao {
      * <p>★ v1.0.55：备份按 type 分槽，跑前那张绝不会顶到跑中那次去。
      * 失败只是少一条退路，绝不影响本场核验，所以整段包在 catch 里。
      */
-    private void keepFaceOk(byte[] jpg, String type) {
-        String name = faceMidType(type) ? FACE_OK_MID_NAME : FACE_OK_NAME;
+    private void keepFaceOk(byte[] jpg, String type, String slotKey) {
+        String name = faceOkNameOf(slotKey);
         try {
             java.io.FileOutputStream fo =
-                    new java.io.FileOutputStream(faceOkPathFor(type));
+                    new java.io.FileOutputStream(faceOkPathFor(type, slotKey));
             fo.write(jpg, 0, jpg.length);
             fo.close();
             log.log(String.format(Locale.US,
@@ -4348,15 +5168,19 @@ public class Ledao {
      * @return 拿到的 id；失败返回 ""（不抛异常，跑不影响）
      */
     private String doFaceVerify(JSONObject sts, String prevId, String facesType) {
+        return doFaceVerify(sts, prevId, facesType,
+                "0".equals(facesType) ? "pre" : ("1".equals(facesType) ? "post" : "mid1"));
+    }
+
+    private String doFaceVerify(JSONObject sts, String prevId, String facesType, String slotKey) {
         try {
-            /* ★★★ v1.0.55：按 type 取对应的那张 —— type=0（起跑前）读 face_pre.jpg，
-             *   中途 type=2 读 face_mid.jpg。两张不一样是用户在界面上设的硬要求。 */
-            java.io.File f = new java.io.File(facePathFor(facesType));
+            /* ★ v5.0.28（1.6）：按槽取照片：pre / mid1 / mid2… / post 各存各的 */
+            java.io.File f = new java.io.File(facePathFor(facesType, slotKey));
             if (!f.exists() || f.length() == 0) {
                 lastFaceInfo = "";
                 lastFaceStatus = -1;
-                log.log("      ⚠ 还没设置" + faceSlotLabel(facesType) + "人脸照片（首页「🧑 "
-                        + faceSlotLabel(facesType) + "人脸识别」）——跳过核验");
+                log.log("      ⚠ 还没设置「" + faceSlotLabel(facesType, slotKey) + "」人脸照片（首页「🧑 "
+                        + "人脸上传」里对应槽）——跳过核验");
                 return "";
             }
             // ★★★ 2026-10-08 复核：这里原来是手写的定长读，**不检查是否读满** ——
@@ -4368,7 +5192,7 @@ public class Ledao {
                 lastFaceStatus = -1;
                 log.log("      ❌ 人脸照片读不完整（文件 " + f.length()
                         + " 字节，读回来的字节数对不上）—— 这一枪不发。");
-                log.log("         去首页点「🧑 " + faceSlotLabel(facesType) + "人脸识别」重新选一张原图。");
+                log.log("         去首页点「🧑 人脸上传」里「" + faceSlotLabel(facesType, slotKey) + "」重新选一张原图。");
                 return "";
             }
             // ★★★ 2026-10-08 19:23 事故逼出来的「照片体检」——
@@ -4404,7 +5228,7 @@ public class Ledao {
             }
             // ★ 兜底：当前这张救不回来，就发**上一次服务端亲口认过**的那张（同一个槽的）
             if (bad.length() > 0) {
-                byte[] ok = readWhole(new java.io.File(faceOkPathFor(facesType)));
+                byte[] ok = readWhole(new java.io.File(faceOkPathFor(facesType, slotKey)));
                 if (ok != null && jpegDiag(ok).length() == 0 && !java.util.Arrays.equals(ok, jpg)) {
                     log.log(String.format(Locale.US,
                             "      🔁 改用上次通过核验的那张照片（%d 字节）—— 本次核验发的是它，不是刚选的那张",
@@ -4437,7 +5261,7 @@ public class Ledao {
                 log.log("         ★ 最常见的来源：这张图是从云端 / 网盘选的，本地只下了一半"
                         + "（写了一半的文件，尾巴就是一长串 0）。");
                 log.log("           ① 先在系统相册里把它打开、确认能看到一张完整的脸，再回来重选；");
-                log.log("           ② 或者点首页那行「🧑 " + faceSlotLabel(facesType)
+                log.log("           ② 或者点首页「🧑 人脸上传」里「" + faceSlotLabel(facesType, slotKey)
                         + "人脸识别」→「🔧 试试修复这张」／「↩ 用回上次那张」。");
                 return "";
             }
@@ -4459,6 +5283,22 @@ public class Ledao {
                         "      ⚠ 人脸照片偏大（%.1f MB，真机约 0.2 MB）——"
                         + "现在不做压缩，重选也是原字节直存；只要服务端肯收就不影响",
                         jpg.length / 1048576.0));
+            }
+            /* ★ v5.0.28（2.7）：官方 CameraActivity.write(path) 在上传前把 UserComment
+               写成 MD5(uid)。放在 JPEG 体检/修复之后，写成功才替换上传字节。 */
+            {
+                String uidNow = ident.get("uid");
+                if (uidNow != null && uidNow.trim().length() > 0) {
+                    int before = jpg.length;
+                    byte[] withExif = addFaceExif(jpg, uidNow.trim(), f.getParentFile());
+                    if (withExif != null && withExif != jpg) {
+                        jpg = withExif;
+                        log.log("      [人脸] EXIF UserComment=MD5(uid) 已写入（" + before + " → "
+                                + jpg.length + " 字节；图像本体未重编码）");
+                    } else {
+                        log.log("      [人脸] EXIF UserComment 写入未生效（沿用原字节上传）");
+                    }
+                }
             }
             String day = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
             String key = "Public/Upload/pic/face_verify/" + day + "/"
@@ -4535,7 +5375,7 @@ public class Ledao {
                     + info + (st == 1 ? "  ✅ 验脸通过" : "  ❌ 验脸没过"));
             // ★ v1.0.24（docs/58）：服务端**亲口认过**的这张留一份好备份 ——
             //   下次要是选到一张写坏的照片，这份能顶上去，不至于整场跑不了。
-            if (st == 1) keepFaceOk(jpg, facesType);
+            if (st == 1) keepFaceOk(jpg, facesType, slotKey);
             // ★★★ 2026-10-08 20:58 更正 —— 这几句话到底是谁的错，终于用**正对照**定死了。
             //
             //   以前这里写的是「『请稍后重试』= 服务端没能把这张图当图解码，多半是图不完整」。
@@ -4978,19 +5818,42 @@ public class Ledao {
         return type != null && type.length() > 0 && !"0".equals(type);
     }
 
-    /** 这个 type 该发哪张照片 */
-    private static String facePathFor(String type) {
+    /** 这个 type / slot 该发哪张照片（slotKey: pre / mid1..midN / post） */
+    private static String facePathFor(String type, String slotKey) {
+        if (slotKey != null && slotKey.length() > 0) {
+            return FILES_DIR + com.ledao.univ.FaceSlots.fileName(slotKey);
+        }
         return faceMidType(type) ? FACE_MID : FACE_PRE;
     }
 
-    /** 这个 type 该用哪份「上次通过核验」的备份 */
-    private static String faceOkPathFor(String type) {
+    private static String faceOkNameOf(String slotKey) {
+        if (slotKey == null || slotKey.length() == 0) return FACE_OK_NAME;
+        if ("pre".equals(slotKey)) return FACE_OK_NAME;
+        if ("mid1".equals(slotKey) || "mid".equals(slotKey)) return FACE_OK_MID_NAME;
+        return "face_" + slotKey + "_ok.jpg";
+    }
+
+    /** 这个 type / slot 该用哪份「上次通过核验」的备份 */
+    private static String faceOkPathFor(String type, String slotKey) {
+        if (slotKey != null && slotKey.length() > 0) {
+            return FILES_DIR + faceOkNameOf(slotKey);
+        }
         return faceMidType(type) ? FACE_OK_MID_PHOTO : FACE_OK_PHOTO;
     }
 
-    /** 「跑前」/「跑中」—— 日志和按钮文案共用这一个口径 */
+    /** 「跑前」/「跑中」/「跑后」—— 日志和按钮文案共用这一个口径 */
     public static String faceSlotLabel(String type) {
         return faceMidType(type) ? "跑中" : "跑前";
+    }
+
+    public static String faceSlotLabel(String type, String slotKey) {
+        if ("post".equals(slotKey) || "1".equals(type)) return "跑后";
+        if ("pre".equals(slotKey) || "0".equals(type)) return "跑前";
+        if (slotKey != null && slotKey.startsWith("mid")) {
+            String tail = slotKey.substring(3);
+            return tail.length() > 0 ? ("跑中·第" + tail + "次") : "跑中";
+        }
+        return "跑中";
     }
 
     private boolean sleep(long ms) {

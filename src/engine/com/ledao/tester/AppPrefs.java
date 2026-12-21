@@ -26,9 +26,8 @@ public class AppPrefs {
 
     // ---- 参数
     public static final String K_AUTO = "auto_mode";      // true=系统自动设置
-    public static final String K_DIST = "p_dist";         // 手动里程
-    public static final String K_PACE_LO = "p_pace_lo";   // 配速下限（分钟/公里，数值小=快）
-    public static final String K_PACE_HI = "p_pace_hi";   // 配速上限
+    /* ★ v5.0.28（3.4）：K_DIST / K_PACE_LO / K_PACE_HI 与 dist()/paceLo()/paceHi() 已删 ——
+       起跑里程/配速只读 SchoolRule（服务端 beforeRunV260 回包），不再有手写死档位。 */
     public static final String K_ROUTE_OPEN = "route_open";
     public static final String K_ROUTE_EDIT = "route_edit";// 路线手动调整过的点(JSON)
     /** ★ v1.0.32（docs/64）：切走时自动缩成右上角小窗（默认开；没权限时自动降级） */
@@ -58,9 +57,6 @@ public class AppPrefs {
     public static String bgImage(Context c) { return sp(c).getString(K_BGIMG, ""); }
 
     public static boolean autoMode(Context c) { return sp(c).getBoolean(K_AUTO, true); }
-    public static float dist(Context c) { return sp(c).getFloat(K_DIST, 2.5f); }
-    public static float paceLo(Context c) { return sp(c).getFloat(K_PACE_LO, 4.3f); }  // 4'18"/km
-    public static float paceHi(Context c) { return sp(c).getFloat(K_PACE_HI, 5.6f); }  // 5'36"/km
 
     /** 运动图标描述串：c:#RRGGBB=默认彩色圆点 · a:mNN=内置图片 · f:/path=用户上传 */
     public static String marker(Context c) { return sp(c).getString(K_MARKER, "c:#1B7A4B"); }
@@ -159,6 +155,5 @@ public class AppPrefs {
         return String.format(java.util.Locale.US, "#%08X", c);
     }
 
-    public static final String[] PACES = {"3.5", "4.0", "4.5", "5.0", "5.5", "6.0"};
-    public static final String[] DISTS = {"2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "5.0"};
+    /* ★ v5.0.28（3.4）：PACES / DISTS 硬编码档位已删（无引用，起跑参数来自 SchoolRule）。 */
 }
