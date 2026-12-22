@@ -2775,7 +2775,10 @@ public class Ledao {
                         tGoal = Integer.parseInt(bd.optString("term_num", "").trim());
                     } catch (Throwable ignore) { }
                     int tDone = bd.has("total_num") ? bd.optInt("total_num", -1) : -1;
-                    log.onTermStats(tGoal, tDone);
+                    /* ★ v5.0.48：界面回调绝不能把跑步打断 —— 其它回调都包了 try/catch，
+                       唯独这一条没包：v5.0.47 起 refreshTermBox 动了 UI，主线程校验直接
+                       抛 CalledFromWrongThreadException，整场在 [3/6] 之后当场结束。 */
+                    try { log.onTermStats(tGoal, tDone); } catch (Throwable ignore) { }
                 }
                 String tip = bd.optString("tips", "");
                 if (tip.length() > 0) log.log("      tips: " + tip);

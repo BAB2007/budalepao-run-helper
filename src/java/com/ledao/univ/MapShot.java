@@ -74,7 +74,7 @@ public class MapShot {
      * v5.0.32：旧版按想象画几何图形（绿方块 + 蓝弧线 + 两片三角），实机截图里明显走样；
      * 现直接内嵌官方图标位图，按真机尺寸等比缩放，右侧仍写灰字「高德地图」。
      */
-    private static final String AMAP_ICON_B64 =
+    static final String AMAP_ICON_B64 =
             "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAFjUlEQVR42sWYW2xUVRSGv3Vuc2sLlLYDpVAslFvFUigqiXiB"
             + "GBMhgJpo9AWN0RhjYmJ4MaKRmJDAizGRxPiiYGKMCV5iQESQAAqlIgSpQSWGdoaWay9QemamM3O2D9PCTGemc1oKXU9zTtbZ"
             + "65u917/32kvIYW3qxMpI8tpGW/U0xpXtjxMTpZQM9bvPXEWJBG8+R+NxbkSjuDERUSLiaCJ9hqYd1XX9Pb9lNWf5pT9cUqeD"

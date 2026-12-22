@@ -3124,6 +3124,32 @@ public class MainActivity extends Activity implements Ledao.Log {
     /* JADX INFO: Access modifiers changed from: private */
     public void onSniffedResp(String str, final String str2, String str3) {
         final String query;
+        /* ★ v5.0.48：完整记录模式（--ez record true）连回包一起落 capture.log，
+           以前只存请求正文，抓官方 App 的列表/详情接口时拿不到 data。
+           放在 identityDispatched 之前：身份拿到后官方 App 的后续请求也照样留档。 */
+        if (this.recordMode && str3 != null && str3.length() > 0) {
+            String capBody = str3;
+            try {
+                if (capBody.charAt(0) == '{') {
+                    JSONObject jo = new JSONObject(capBody);
+                    Ledao.decryptResponse(jo);
+                    capBody = jo.toString();
+                } else if (capBody.startsWith("key=")) {
+                    String dec = decryptAny(capBody.substring(4));
+                    if (dec != null) {
+                        try {
+                            JSONObject jo = new JSONObject(dec);
+                            Ledao.decryptResponse(jo);
+                            dec = jo.toString();
+                        } catch (Throwable ignore) {
+                        }
+                        capBody = dec;
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+            appendCapture("RESP " + (str == null ? "" : str), str2, capBody);
+        }
         /* ★ v5.0.45：身份已派发后，后续回包一律不再写入 sniffKv / identCache（防旧回包覆盖新令牌） */
         if (this.identityDispatched) {
             return;
@@ -3865,8 +3891,20 @@ public class MainActivity extends Activity implements Ledao.Log {
         }
     }
 
-    /** ★ v5.0.46：学期目标 / 已完成（+ 总里程/本周） —— v5.0.47 加进度条 + 进度标签 */
+    /** ★ v5.0.46：学期目标 / 已完成（+ 总里程/本周） —— v5.0.47 加进度条 + 进度标签
+     *  ★ v5.0.48：线程安全 —— 引擎的 onTermStats 在 ledao-run / refreshTermStats 在 term-stats
+     *  后台线程上回调，直接 setText/setBackground 会抛 CalledFromWrongThreadException，
+     *  把整场跑步在 [3/6] 之后当场打断（2026-12-22 两次真机日志）。不是主线程就转投主线程。 */
     private void refreshTermBox() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            this.ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    refreshTermBox();
+                }
+            });
+            return;
+        }
         TextView tv = this.tvTermStats;
         if (tv == null) {
             return;
@@ -4510,6 +4548,25 @@ public class MainActivity extends Activity implements Ledao.Log {
         if ("alarm".equals(str)) {
             sendBroadcast(new Intent(this, (Class<?>) LeaseAlarmReceiver.class));
             log("[自检] 已给 LeaseAlarmReceiver 发一条测试广播");
+            return;
+        }
+        /* ★ v5.0.48：学期回调线程安全自检（复现 2026-12-22 真机 onTermStats 跨线程崩溃）：
+           adb shell am start -n com.ledao.univ/.MainActivity --es selftest termstats */
+        if ("termstats".equals(str)) {
+            log("[自检] onTermStats 跨线程自检开始（在后台线程回调，验证不再抛 CalledFromWrongThreadException）");
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        int g = AppPrefs.sp(MainActivity.this).getInt(AppPrefs.K_TERM_GOAL, -1);
+                        int d = AppPrefs.sp(MainActivity.this).getInt(AppPrefs.K_TERM_DONE, -1);
+                        MainActivity.this.onTermStats(g, d);
+                        log("[自检] onTermStats 跨线程自检通过：后台线程回调没有抛异常，界面已转主线程刷新");
+                    } catch (Throwable th) {
+                        log("[自检] onTermStats 跨线程自检失败：" + Err.one(th));
+                    }
+                }
+            }, "selftest-termstats").start();
             return;
         }
         if ("background".equals(str)) {
