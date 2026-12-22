@@ -104,7 +104,7 @@ public final class FaceSlots {
                     hint.append("，超时 ").append(r.timeoutSec).append(" s");
                 }
                 if (r.vibrationNum > 0 && r.vibrationInterval > 0) {
-                    hint.append("，每 ").append(r.vibrationInterval).append(" s 震 ").append(r.vibrationNum).append(" 下催你");
+                    hint.append("，服务端要求每 ").append(r.vibrationInterval).append(" s 震 ").append(r.vibrationNum).append(" 下（助手静默，不震）");
                 }
                 out.add(new Slot("mid" + k, "跑中·第" + k + "次", hint.toString(), true));
             }

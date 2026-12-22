@@ -58,7 +58,7 @@ public final class Err {
         if (str.contains("拿不到 OSS STS") || str.contains("OSS 凭证")) {
             return new String[]{"上传通道没打开", "上传轨迹需要一个临时凭证（OSS STS），服务端这次没给。\n一般是网络不稳，或者会话刚好在这时候到期。", "重跑一次；如果每次都在这里失败，先点「📲 提取令牌」换一份身份。"};
         }
-        if (str.contains("HTTP 4") || str.contains("HTTP 5") || str.contains("HTTP 0")) {
+        if (str.contains("HTTP 4") || str.contains("HTTP 5") || str.contains("HTTP 0") || str.contains("HTTP -1")) {
             return new String[]{"文件上传失败（网络）", "轨迹 / 截图 / 陀螺仪有一段没传上去：" + oneLine(str) + "\n这是网络层的事，不是跑步数据本身的问题。", "① 确认手机能上网（如果开着 VPN 或代理，先关掉）\n② 再点一次「▶ 开始跑步」重跑一遍\n换 Wi-Fi 或换流量再试，通常就好了。"};
         }
         if (str.contains("SocketTimeout") || str.contains("UnknownHost") || str.contains("ConnectException") || str.contains("SocketException")) {

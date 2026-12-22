@@ -1166,7 +1166,7 @@ public final class SchoolRule {
             sb.append("│ 刷脸时段  ").append(hhmm(faceStartTime)).append("~").append(hhmm(faceEndTime)).append('\n');
         }
         if (vibrationNum > 0 && vibrationInterval > 0) {
-            sb.append("│ 刷脸震动  每 ").append(vibrationInterval).append(" s 震 ").append(vibrationNum).append(" 下\n");
+            sb.append("│ 刷脸震动  服务端要求每 ").append(vibrationInterval).append(" s 震 ").append(vibrationNum).append(" 下（助手静默，不震）\n");
         }
         if (gyroOff()) {
             sb.append("│ 陀螺仪    gyroscope_type=0 —— 本场不上传 Run2/gyroscope\n");

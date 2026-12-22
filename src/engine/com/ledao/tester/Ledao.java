@@ -1408,7 +1408,53 @@ public class Ledao {
         return ossPut(sts, key, data, "application/octet-stream");
     }
 
+    /** 最近一次 OSS 上传异常的原因（拿到 HTTP 状态码时清空）—— 给结果文案和日志带一句，别只剩一个 -1 */
+    public volatile String lastOssError = "";
+
+    /**
+     * ★ v5.0.49：OSS 上传带自动重试。
+     *
+     * <p>为什么（2026-12-22 19:53 真机实测）：收尾上传轨迹时
+     * {@code OSS 上传异常: java.net.SocketTimeoutException: SSL handshake timed out}
+     * —— 旧代码把异常一口吞成 {@code -1}，{@link #ossPutRetry} 又只在 403 时重试，
+     * 于是一次偶发的 TLS 握手超时就让整场跑步的收尾直接失败（HTTP -1），
+     * 前面跑完的 2.1 公里白跑。
+     *
+     * <p>现在：网络异常（-1）/ 5xx / 429 自动重试，最多 4 次（间隔 0.8 / 1.6 / 3.2 s），
+     * 连接+握手超时从 40 s 降到 15 s（超时短一点，失败还能赶上重试）；
+     * 4xx（403 凭证过期等）不在这里瞎重试 —— 403 仍交给 {@link #ossPutRetry} 重新取凭证。
+     */
     public int ossPut(JSONObject sts, String key, byte[] data, String ctype) {
+        final int attempts = 4;
+        int code = -1;
+        for (int i = 1; i <= attempts; i++) {
+            code = ossPutOnce(sts, key, data, ctype, i, attempts);
+            if (code == 200) {
+                return 200;
+            }
+            /* 4xx 重试没意义（403 由 ossPutRetry 重新取凭证），只有 429 / 5xx / -1 才重试 */
+            if (code > 0 && code != 429 && code < 500) {
+                return code;
+            }
+            if (i < attempts) {
+                long waitMs = 800L * (1L << (i - 1));      // 800 / 1600 / 3200 ms
+                log.log("      ↻ OSS 上传失败（HTTP " + code + "），" + waitMs
+                        + " ms 后重试（第 " + (i + 1) + "/" + attempts + " 次）");
+                try {
+                    Thread.sleep(waitMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return code;
+    }
+
+    /** 单次 OSS PUT；异常返回 -1，并把原因记进 {@link #lastOssError} */
+    private int ossPutOnce(JSONObject sts, String key, byte[] data, String ctype,
+                           int attempt, int attempts) {
+        HttpURLConnection c = null;
         try {
             String bucket = sts.optString("bucket", "lptiyu-data");
             String ak = sts.getString("AccessKeyId");
@@ -1423,11 +1469,15 @@ public class Ledao {
             String sig = hmacSha1B64(sk, canon);
             String url = "https://" + bucket + ".oss-cn-hangzhou.aliyuncs.com/"
                     + uriEncodePath(key);
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod("PUT");
             c.setDoOutput(true);
-            c.setConnectTimeout(40000);
+            c.setUseCaches(false);
+            /* ★ v5.0.49：连接 + TLS 握手 15 s（原来 40 s，一次握手超时就把整场拖死）；读 40 s */
+            c.setConnectTimeout(15000);
             c.setReadTimeout(40000);
+            /* 每次上传都是新连接：别复用可能已经半死的 keep-alive（4 个文件，不值得省） */
+            c.setRequestProperty("Connection", "close");
             c.setRequestProperty("Date", date);
             c.setRequestProperty("Content-Type", ctype);
             c.setRequestProperty("Content-MD5", contentMd5);
@@ -1439,12 +1489,33 @@ public class Ledao {
             os.flush();
             os.close();
             int code = c.getResponseCode();
-            c.disconnect();
+            lastOssError = "";
+            try {
+                c.disconnect();
+            } catch (Throwable ignore) {
+            }
+            c = null;
             return code;
         } catch (Exception e) {
-            log.log("      OSS 上传异常: " + e);
+            String why = e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : (": " + e.getMessage()));
+            lastOssError = why;
+            log.log("      OSS 上传异常（第 " + attempt + "/" + attempts + " 次）: " + e);
             return -1;
+        } finally {
+            if (c != null) {
+                try {
+                    c.disconnect();
+                } catch (Throwable ignore) {
+                }
+            }
         }
+    }
+
+    /** 给失败结果拼上最后一次异常原因（正常拿到 HTTP 码时为空串） */
+    private String ossWhy() {
+        String e = lastOssError;
+        return (e == null || e.length() == 0) ? "" : ("（" + e + "）");
     }
 
     /** 把流读干净（短读会继续读，直到 -1）。返回 null 只代表抛异常。 */
@@ -1677,7 +1748,8 @@ public class Ledao {
     }
 
     /**
-     * 用已取好的凭证上传；**只有 403 才重新取一份重试一次**。
+     * 用已取好的凭证上传；**403 才重新取一份重试一次**（凭证过期）。
+     * 网络异常 / 5xx 的重试在 {@link #ossPut} 里做（★ v5.0.49：最多 4 次），这里不再重复。
      * （真机一次跑步只取 1 次 getOssSts；我们别为了保险每段都取一遍，取多了反而显眼。）
      */
     public int ossPutRetry(JSONObject sts, String key, byte[] data, String ctype) {
@@ -2884,8 +2956,9 @@ public class Ledao {
                                 + "基准 " + faceMiddleDistance + " m（实际米数每场现抽）") : "不要")
                                 + "，收尾=" + (faceStopStatus ? "要（type=1）" : "不要")
                                 + "，超时=" + fc.optString("timeout_sec") + " s"
-                                + "，震动=" + (vibrationNum > 0 && vibrationInterval > 0
-                                    ? (vibrationNum + " 下 / 每 " + vibrationInterval + " s") : "无"));
+                                + "，服务端震动要求=" + (vibrationNum > 0 && vibrationInterval > 0
+                                    ? (vibrationNum + " 下 / 每 " + vibrationInterval + " s") : "无")
+                                + "（助手静默：不响不震）");
                     }
                 }
             }
@@ -4299,8 +4372,8 @@ public class Ledao {
             String key = "Public/Upload/file/run_record/" + day + "/"
                     + (1 + rnd.nextInt(999)) + "/" + UUID.randomUUID() + ".txt";
             int code = ossPutRetry(sts, key, packRecord(trackJson), "application/octet-stream");
-            log.log("      ① 轨迹   HTTP " + code + "  " + key);
-            if (code != 200) { res.message = "轨迹上传失败 HTTP " + code; return res; }
+            log.log("      ① 轨迹   HTTP " + code + "  " + key + (code == 200 ? "" : ossWhy()));
+            if (code != 200) { res.message = "轨迹上传失败 HTTP " + code + ossWhy(); return res; }
 
             // ② type=18 跑步截图（真机那张：整幅高德底图 + 纯绿轨迹 + 起终点，无任何界面元素）
             String imgKey = "Public/Upload/pic/run_photo_screenshotImage/" + day + "/"
@@ -4331,16 +4404,16 @@ public class Ledao {
                 img = MapShot.fallback(540, 1059, shotRec, rnd);
             }
             int icode = ossPutRetry(sts, imgKey, img, "image/jpeg");   // ★ 真机也是 image/jpeg
-            log.log("      ② 截图   HTTP " + icode + "  " + img.length + " 字节  " + imgKey);
-            if (icode != 200) { res.message = "截图上传失败 HTTP " + icode; return res; }
+            log.log("      ② 截图   HTTP " + icode + "  " + img.length + " 字节  " + imgKey + (icode == 200 ? "" : ossWhy()));
+            if (icode != 200) { res.message = "截图上传失败 HTTP " + icode + ossWhy(); return res; }
 
             // ③ type=8 陀螺仪 / 加速度（明文 JSON）
             String senKey = "Public/Upload/file/run_gyroscope/" + day + "/"
                     + (1 + rnd.nextInt(999)) + "/" + UUID.randomUUID() + ".txt";
             byte[] sen = packSensor(traj, t0, used);
             int scode = ossPutRetry(sts, senKey, sen, "application/octet-stream");
-            log.log("      ③ 陀螺仪 HTTP " + scode + "  " + sen.length + " 字节  " + senKey);
-            if (scode != 200) { res.message = "陀螺仪上传失败 HTTP " + scode; return res; }
+            log.log("      ③ 陀螺仪 HTTP " + scode + "  " + sen.length + " 字节  " + senKey + (scode == 200 ? "" : ossWhy()));
+            if (scode != 200) { res.message = "陀螺仪上传失败 HTTP " + scode + ossWhy(); return res; }
 
             /* ④ type=appLog —— ★ v1.0.39（#10）：真机每场都把客户端日志传上去
              *   （OSS PUT + Report/appLog，见 {@link AppLog} 的类注释）。
@@ -4657,7 +4730,7 @@ public class Ledao {
     private String runFaceCheck(String phase, String type, String slotKey) {
         try {
             log.log("      [人脸] " + phase + " …");
-            vibrateFaceReminder(phase);
+            /* ★ v5.0.49：刷脸提醒保持静默，不发声、不震动 */
             String id;
             if ("2".equals(faceVerifyType)) {
                 /* ★ v5.0.29：官方 face_verify_type=2 走支付宝小程序，不拍本地照片/不调 Run2/faceVerify */
@@ -4806,23 +4879,6 @@ public class Ledao {
         } catch (Throwable t) {
             log.log("      [抓拍] 收尾查询异常：" + t);
             return null;
-        }
-    }
-
-    /** ★ v5.0.29：到刷脸点时按 vibration_num / vibration_interval 震动提醒（非阻塞） */
-    private void vibrateFaceReminder(String phase) {
-        try {
-            long[] pat = vibrationPattern(vibrationNum, vibrationInterval);
-            if (pat.length == 0) return;
-            android.content.Context ctx = com.ledao.univ.AppCtx.get();
-            if (ctx == null) return;
-            Object svc = ctx.getSystemService(android.content.Context.VIBRATOR_SERVICE);
-            if (!(svc instanceof android.os.Vibrator)) return;
-            ((android.os.Vibrator) svc).vibrate(pat, -1);
-            log.log("      [人脸] 📳 震动提醒 " + Math.min(vibrationNum, 20)
-                    + " 下 / 间隔 " + vibrationInterval + " s（" + phase + "）");
-        } catch (Throwable t) {
-            log.log("      [人脸] 震动提醒没生效：" + t);
         }
     }
 

@@ -1,6 +1,6 @@
 # 通用版 Java 源码（com.ledao.univ）
 
-这是「步道乐跑助手（通用版）」的安卓客户端源码，当前对应 `v5.0.48`。
+这是「步道乐跑助手（通用版）」的安卓客户端源码，当前对应 `v5.0.49`。
 包名 `com.ledao.univ`，和官方「步道乐跑」（`com.lptiyu.tanke`）可以同机共存。
 
 ## 目录
@@ -8,7 +8,7 @@
 ```
 java/com/ledao/univ/      主源码（66 个类）
 engine/com/ledao/tester/  编译期必须一起编的 12 个类（跑步主循环 / 轨迹 / 步频等在 v1.0.65 基础上复用）
-AndroidManifest.xml       清单（minSdk 21 / targetSdk 28 / versionCode 548）
+AndroidManifest.xml       清单（minSdk 21 / targetSdk 28 / versionCode 549）
 res/                      图标、通知图标、字符串
 ```
 

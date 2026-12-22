@@ -225,7 +225,7 @@ public final class Err {
                   + "一般是网络不稳，或者会话刚好在这时候到期。",
                     "重跑一次；如果每次都在这里失败，先点「📲 提取令牌」换一份身份。"};
         }
-        if (m.contains("HTTP 4") || m.contains("HTTP 5") || m.contains("HTTP 0")) {
+        if (m.contains("HTTP 4") || m.contains("HTTP 5") || m.contains("HTTP 0") || m.contains("HTTP -1")) {
             return new String[]{
                     "文件上传失败（网络）",
                     "轨迹 / 截图 / 陀螺仪有一段没传上去：" + oneLine(m) + "\n"

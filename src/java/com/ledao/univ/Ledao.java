@@ -2608,7 +2608,42 @@ public class Ledao {
         return ossPut(jSONObject, str, bArr, "application/octet-stream");
     }
 
+    /**
+     * ★ v5.0.49：OSS 上传带自动重试（与引擎 com.ledao.tester.Ledao 同一口径）。
+     *
+     * <p>旧代码异常一律返回 -1、上层只在 403 时重试；一次偶发的 TLS 握手超时
+     * （2026-12-22 19:53 真机：SSL handshake timed out）就让上传直接失败。
+     * 现在对 -1 / 5xx / 429 重试最多 4 次（间隔 0.8 / 1.6 / 3.2 s），
+     * 连接+握手超时 15 s；4xx（403 等）照旧直接返回，交给 ossPutRetry 处理。
+     */
     public int ossPut(JSONObject jSONObject, String str, byte[] bArr, String str2) {
+        int attempts = 4;
+        int code = -1;
+        for (int i = 1; i <= attempts; i++) {
+            code = ossPutOnce(jSONObject, str, bArr, str2);
+            if (code == 200) {
+                return 200;
+            }
+            if (code > 0 && code != 429 && code < 500) {
+                return code;
+            }
+            if (i < attempts) {
+                long waitMs = 800L * (1L << (i - 1));
+                this.log.log("      ↻ OSS 上传失败（HTTP " + code + "），" + waitMs
+                        + " ms 后重试（第 " + (i + 1) + "/" + attempts + " 次）");
+                try {
+                    Thread.sleep(waitMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return code;
+    }
+
+    private int ossPutOnce(JSONObject jSONObject, String str, byte[] bArr, String str2) {
+        HttpURLConnection httpURLConnection = null;
         try {
             String optString = jSONObject.optString("bucket", "lptiyu-data");
             String string = jSONObject.getString("AccessKeyId");
@@ -2624,11 +2659,13 @@ public class Ledao {
             sb.append(optString);
             sb.append('.').append(ossHost(jSONObject)).append('/');
             sb.append(uriEncodePath);
-            HttpURLConnection httpURLConnection = (HttpURLConnection) new URL(sb.toString()).openConnection();
+            httpURLConnection = (HttpURLConnection) new URL(sb.toString()).openConnection();
             httpURLConnection.setRequestMethod("PUT");
             httpURLConnection.setDoOutput(true);
-            httpURLConnection.setConnectTimeout(40000);
+            httpURLConnection.setUseCaches(false);
+            httpURLConnection.setConnectTimeout(15000);
             httpURLConnection.setReadTimeout(40000);
+            httpURLConnection.setRequestProperty("Connection", "close");
             httpURLConnection.setRequestProperty("Date", format);
             httpURLConnection.setRequestProperty("Content-Type", str2);
             httpURLConnection.setRequestProperty("Content-MD5", md5B64);
@@ -2646,11 +2683,23 @@ public class Ledao {
                 ossErrBody(httpURLConnection);
                 this.log.log("      ✗ OSS PUT " + responseCode + " ← " + ossHost(jSONObject) + "：" + this.lastOssErr);
             }
-            httpURLConnection.disconnect();
+            try {
+                httpURLConnection.disconnect();
+            } catch (Throwable ignore) {
+            }
+            httpURLConnection = null;
             return responseCode;
         } catch (Exception e) {
+            this.lastOssErr = String.valueOf(e);
             this.log.log("      OSS 上传异常: " + String.valueOf(e));
             return -1;
+        } finally {
+            if (httpURLConnection != null) {
+                try {
+                    httpURLConnection.disconnect();
+                } catch (Throwable ignore) {
+                }
+            }
         }
     }
 

@@ -12,7 +12,8 @@ import android.util.Log;
 
 /* loaded from: classes.dex */
 public final class Notice {
-    private static final String CH_ID = "ledao_run_alert";
+    /** ★ v5.0.49：换新频道 id —— 老频道已被系统记成「高优先级 + 震动」，同 id 改不动 */
+    private static final String CH_ID = "ledao_run_alert_silent";
     private static final CharSequence CH_NAME = "跑步提醒";
     private static final int NOTIFY_ID = 8801;
     private static volatile boolean channelReady = false;
@@ -46,10 +47,13 @@ public final class Notice {
             if (notificationManager == null) {
                 return;
             }
-            NotificationChannel notificationChannel = new NotificationChannel(CH_ID, CH_NAME, 4);
-            notificationChannel.setDescription("跑步过程中出错时提醒你（不影响正在跑的记录）");
+            /* ★ v5.0.49：静默频道 —— 低优先级、无提示音、不震动、不亮灯 */
+            NotificationChannel notificationChannel = new NotificationChannel(CH_ID, CH_NAME, NotificationManager.IMPORTANCE_LOW);
+            notificationChannel.setDescription("跑步过程中出错时提醒你（静默：不响不震，不影响正在跑的记录）");
             notificationChannel.setLockscreenVisibility(0);
-            notificationChannel.enableVibration(true);
+            notificationChannel.setSound(null, null);
+            notificationChannel.enableVibration(false);
+            notificationChannel.enableLights(false);
             notificationManager.createNotificationChannel(notificationChannel);
             channelReady = true;
         } catch (Throwable unused) {
@@ -74,8 +78,12 @@ public final class Notice {
             builder.setAutoCancel(true);
             builder.setShowWhen(true);
             builder.setCategory("err");
+            /* ★ v5.0.49：通知保持静默 —— 新系统由上面的静默频道控制，老系统显式清掉声音/震动 */
+            builder.setDefaults(0);
+            builder.setSound(null);
+            builder.setVibrate(null);
             if (Build.VERSION.SDK_INT < 26) {
-                builder.setPriority(1);
+                builder.setPriority(-1);
             }
             builder.setContentIntent(open(context, 0, "showError"));
             builder.addAction(android.R.drawable.ic_menu_save, "复制日志", open(context, 1, "copyLog"));

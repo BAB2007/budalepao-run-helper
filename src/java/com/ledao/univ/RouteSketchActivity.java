@@ -16,6 +16,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -26,11 +27,13 @@ import org.json.JSONObject;
  *
  * 口径（2026-11 定）：
  *   1) 自由画 —— 不吸附、不替你改线，笔怎么走就怎么跑；
- *   2) 踩点靠「点亮」—— 线一进打卡点 25 m，那个点当场变亮绿 + ✓ + 名字，还震一下；
+ *   2) 踩点靠「点亮」—— 线一进打卡点 25 m，那个点当场变亮绿 + ✓ + 名字（静默，不震动）；
  *   3) 报点由线决定 —— 踩到的点里按沿线顺序取首尾两个报给服务端；
- *   4) 一场一废 —— 跑成功一场后路线存档清空，下一场要重新画；抽点时会优先避开上一场报过的点；
+ *   4) 一场一废 —— 跑成功一场后路线存档清空，下一场要重新画；
  *      ★ v5.0.20：地图上不再把「上一场用过的点」标灰写「已用」—— 所有没选中的点长得一样；
  *      ★ v5.0.31：同点 / 同线不再拦截「完成」（有的学校点少、场地小，允许与上一场相同）；
+ *      ★ v5.0.49：随机抽点不再优先避开上一场用过的点（全跑区点平等）；
+ *                  新增「手动选择打卡点」—— 地图上直接点选本场必过的点；
  *   5) 线不合法就**禁止开跑** —— 必过点 / 里程 / 离起点 2 km / 跑区 / 30 m 踩点余量，全过才让点「完成」。
  *
  * 一律不再「自动补圈」「自动把点插进线里」：那是把跑变成另一条线，跟「只跑我画的」相违。
@@ -52,6 +55,18 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
     private Button btnDone;
     private Button btnUndo;
     private Button btnRefresh;
+    /** ★ v5.0.49：手动选择打卡点 */
+    private Button btnPick;
+    private Button btnPickCancel;
+    private Button btnPickClear;
+    private Button btnPickOk;
+    private LinearLayout normalBar;
+    private LinearLayout pickBar;
+    private TextView tvTip;
+    /** 正在手动选点（底部换成 取消 / 清空重选 / 确定，地图上点击只选点不画线） */
+    private boolean picking;
+    private int pickNeed = 2;
+    private int[] pickBefore = new int[0];
     /** 正在向服务端要最新点表 —— 这段时间按钮置灰，别连点 */
     private boolean refreshing;
     private long refreshedAtMs;
@@ -226,6 +241,8 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         return bar;
     }
 
+    private static final String TIP_NORMAL = "单指划线 · 两指缩放平移 · 橙红「必过」= 本场要踩的点（踩到变绿 ✓ + 名字，25 m 内）·「刷新点」拉最新点表并随机一组 ·「手动选择打卡点」自己挑";
+
     private View buildBottom() {
         float d = getResources().getDisplayMetrics().density;
         LinearLayout box = new LinearLayout(this);
@@ -239,11 +256,42 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         tvInfo.setLineSpacing(dp(1), 1.0f);
         box.addView(tvInfo);
 
+        /* ★ v5.0.49：正常操作区两行 —— 第一行「刷新点」「手动选择打卡点」，第二行「回退」「重画」「图例」 */
+        normalBar = new LinearLayout(this);
+        normalBar.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
+        nlp.setMargins(0, dp(7), 0, 0);
+        box.addView(normalBar, nlp);
+
+        LinearLayout rowMain = new LinearLayout(this);
+        rowMain.setOrientation(LinearLayout.HORIZONTAL);
+        normalBar.addView(rowMain);
+
+        btnRefresh = pill("刷新点", Mbe.TEAL_SOFT, Mbe.TEAL_DARK);
+        Mbe.icon(btnRefresh, "refresh", 14f);
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                refreshCheckpoints();
+            }
+        });
+        rowMain.addView(btnRefresh, weight());
+
+        btnPick = pill("手动选择打卡点", Mbe.ORANGE_SOFT, Mbe.ORANGE_DARK);
+        Mbe.icon(btnPick, "map", 14f);
+        btnPick.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                enterPickMode();
+            }
+        });
+        rowMain.addView(btnPick, weight());
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-        rlp.setMargins(0, dp(7), 0, 0);
-        box.addView(row, rlp);
+        rlp.setMargins(0, dp(5), 0, 0);
+        normalBar.addView(row, rlp);
 
         btnUndo = pill("回退", Mbe.CREAM, Mbe.INK);
         btnUndo.setOnClickListener(new View.OnClickListener() {
@@ -265,16 +313,6 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         });
         row.addView(clr, weight());
 
-        btnRefresh = pill("刷新点", Mbe.TEAL_SOFT, Mbe.TEAL_DARK);
-        Mbe.icon(btnRefresh, "refresh", 14f);
-        btnRefresh.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                refreshCheckpoints();
-            }
-        });
-        row.addView(btnRefresh, weight());
-
         Button legend = pill("图例", Mbe.ORANGE_SOFT, Mbe.ORANGE_DARK);
         legend.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -284,12 +322,47 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         });
         row.addView(legend, weight());
 
-        TextView tip = new TextView(this);
-        tip.setTextSize(9.5f);
-        tip.setTextColor(Mbe.INK2);
-        tip.setText("单指划线 · 两指缩放平移 · 只有橙红「必过」那几个点算数（踩到变绿 ✓ + 名字，25 m 内）· 其余点静默 · 点表不对或想换一组点就点「刷新点」（拉最新点表 + 按本校要求重新随机）");
-        tip.setPadding(0, dp(6), 0, 0);
-        box.addView(tip);
+        /* ★ v5.0.49：选点模式操作行（进入选点后替换上面两行） */
+        pickBar = new LinearLayout(this);
+        pickBar.setOrientation(LinearLayout.HORIZONTAL);
+        pickBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.setMargins(0, dp(7), 0, 0);
+        box.addView(pickBar, plp);
+
+        btnPickCancel = pill("取消", Mbe.CREAM, Mbe.INK);
+        btnPickCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cancelPick();
+            }
+        });
+        pickBar.addView(btnPickCancel, weight());
+
+        btnPickClear = pill("清空重选", Mbe.RED_SOFT, Mbe.RED_DARK);
+        btnPickClear.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                clearPick();
+            }
+        });
+        pickBar.addView(btnPickClear, weight());
+
+        btnPickOk = pill("确定", Mbe.TEAL, Mbe.INK);
+        btnPickOk.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmPick();
+            }
+        });
+        pickBar.addView(btnPickOk, weight());
+
+        tvTip = new TextView(this);
+        tvTip.setTextSize(9.5f);
+        tvTip.setTextColor(Mbe.INK2);
+        tvTip.setText(TIP_NORMAL);
+        tvTip.setPadding(0, dp(6), 0, 0);
+        box.addView(tvTip);
         return box;
     }
 
@@ -337,12 +410,13 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
     private void showLegend() {
         StringBuilder sb = new StringBuilder();
-        sb.append("· 橙红「必过」= 本场要踩的点（进场就按本校规则选好，个数固定）\n");
+        sb.append("· 橙红「必过」= 本场要踩的点（进场按本校规则随机选好，个数固定）\n");
         sb.append("· 亮绿 + ✓ = 这条线踩到了（25 m 内），跑起来必过\n");
-        sb.append("· 灰褐小点 = 本场没选中的点 —— 路过也不算，不会变亮（静默）；所有没选中的点长得一样，不分「上一场用过」\n");
+        sb.append("· 灰褐小点 = 本场没选中的点 —— 路过也不算，不会变亮（静默）\n");
         sb.append("· 蓝「起」红「终」= 这条线的起点和终点\n");
-        sb.append("· 刷新点：底部「刷新点」= 先向服务端要一次最新点表，再按本校要求（几个就是几个）重新随机一组必过点；拉不到网也会按本地点表重抽\n");
-        sb.append("· 一场跑完：跑成功一次后路线存档会清空，下一场要重新画；同点/同线可以（点少、场地小的学校也适用），抽点只是优先避开上一场用过的点");
+        sb.append("· 刷新点：底部「刷新点」= 先向服务端要一次最新点表，再按本校要求（几个就是几个）随机抽一组必过点；所有本跑区点平等（不再避开上一场用过的点），拉不到网也会按本地点表重抽\n");
+        sb.append("· 手动选择打卡点：底部「手动选择打卡点」→ 地图上本跑区的点放大成可点圆标，点一下选中（橙红「已选」）、再点取消，选够本校要求的个数（一般 2 个）后点「确定」生效；选点模式里双指可缩放平移、单指不画线\n");
+        sb.append("· 一场跑完：跑成功一次后路线存档会清空，下一场要重新画；同点/同线可以（点少、场地小的学校也适用）");
         try {
             LinearLayout card = Mbe.dialogCard(this);
             TextView title = UiKit.label(this, "怎么算「合法」", 18.0f);
@@ -374,6 +448,10 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
     @Override
     public void onStroke(int strokeCount, int pointCount, double lengthM, int cpHit, int cpTotal) {
+        if (picking) {
+            refreshPickBar();
+            return;
+        }
         refresh();
     }
 
@@ -382,9 +460,205 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         Toast.makeText(this, "还没有跑区数据 —— 先回主界面点「提取令牌」", Toast.LENGTH_SHORT).show();
     }
 
+    @Override
+    public void onPickPoint(int idx) {
+        if (!picking) {
+            return;
+        }
+        ArrayList<Integer> sel = new ArrayList<Integer>();
+        int[] cur = view.pickSelected();
+        for (int i = 0; i < cur.length; i++) {
+            sel.add(Integer.valueOf(cur[i]));
+        }
+        Integer box = Integer.valueOf(idx);
+        if (sel.contains(box)) {
+            sel.remove(box);
+        } else {
+            if (sel.size() >= pickNeed) {
+                Toast.makeText(this, "本场要选 " + pickNeed + " 个 —— 先点已选的点取消一个", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            sel.add(box);
+        }
+        Collections.sort(sel);
+        int[] arr = new int[sel.size()];
+        for (int i = 0; i < arr.length; i++) {
+            arr[i] = sel.get(i).intValue();
+        }
+        view.setPickSelected(arr);
+        refreshPickBar();
+    }
+
+    @Override
+    public void onPickNotInZone() {
+        Toast.makeText(this, "这个点不属于本跑区，不能选", Toast.LENGTH_SHORT).show();
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    //  ★ v5.0.49：手动选择打卡点
+    // ──────────────────────────────────────────────────────────────
+
+    /**
+     * 进入「手动选择打卡点」：可选的只能是本跑区的点（rule.zonePts()，与随机抽点同一口径，
+     * 跨区点报上去服务端会判「非法请求4」）；当前必过点作为初始选中，选够 need 个后「确定」生效。
+     */
+    private void enterPickMode() {
+        List<double[]> all = view.checkpoints();
+        int n = all == null ? 0 : all.size();
+        if (n <= 0) {
+            Toast.makeText(this, "本跑区没拿到打卡点 —— 先点「刷新点」把点表拉回来", Toast.LENGTH_LONG).show();
+            return;
+        }
+        int need = needCount(n);
+        int[] pool = rule == null ? null : rule.zonePts();
+        if (pool == null || pool.length == 0) {
+            pool = new int[n];
+            for (int i = 0; i < n; i++) {
+                pool[i] = i;
+            }
+        }
+        if (pool.length < need) {
+            need = pool.length;
+        }
+        if (need <= 0) {
+            Toast.makeText(this, "本跑区没有可选的打卡点 —— 先点「刷新点」", Toast.LENGTH_LONG).show();
+            return;
+        }
+        picking = true;
+        pickNeed = need;
+        pickBefore = pair == null ? new int[0] : pair.clone();
+        view.setPickMode(true, pool, need, pair);
+        if (normalBar != null) {
+            normalBar.setVisibility(View.GONE);
+        }
+        if (pickBar != null) {
+            pickBar.setVisibility(View.VISIBLE);
+        }
+        if (tvTip != null) {
+            tvTip.setText("选点模式：点地图上的打卡点选中 / 再点取消 · 选够 " + need
+                    + " 个点「确定」· 双指缩放平移，单指不画线");
+        }
+        refreshPickBar();
+        android.util.Log.i("LedaoTester", "[规划] 进入手动选点：本跑区可选 " + pool.length
+                + " 个 · 本场要选 " + need + " 个");
+    }
+
+    /** 退出选点模式（地图 / 按钮恢复正常画线界面；不碰 pair） */
+    private void leavePickMode() {
+        picking = false;
+        view.setPickMode(false, null, 0, null);
+        if (normalBar != null) {
+            normalBar.setVisibility(View.VISIBLE);
+        }
+        if (pickBar != null) {
+            pickBar.setVisibility(View.GONE);
+        }
+        if (tvTip != null) {
+            tvTip.setText(TIP_NORMAL);
+        }
+    }
+
+    /** 选点模式下的底部提示 + 「确定」可用状态 */
+    private void refreshPickBar() {
+        if (tvInfo == null || !picking) {
+            return;
+        }
+        int[] sel = view.pickSelected();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "手动选择打卡点：已选 %d / %d 个",
+                Integer.valueOf(sel.length), Integer.valueOf(pickNeed)));
+        if (sel.length > 0) {
+            sb.append("\n· 已选：");
+            for (int i = 0; i < sel.length; i++) {
+                if (i > 0) {
+                    sb.append('、');
+                }
+                sb.append('#').append(sel[i] + 1);
+                String nm = campus.cpName(sel[i]);
+                if (nm.length() > 0) {
+                    sb.append(' ').append(nm);
+                }
+            }
+        }
+        if (sel.length < pickNeed) {
+            sb.append("\n· 还差 ").append(pickNeed - sel.length)
+                    .append(" 个 —— 点地图上放大的圆点选中，再点一次取消");
+        } else {
+            sb.append("\n· 选满了 —— 点「确定」生效，或点已选的点取消重选");
+        }
+        sb.append("\n· 只有本跑区的点能选（放大的圆点）；双指可缩放平移，单指不画线");
+        tvInfo.setText(sb.toString());
+        if (btnPickOk != null) {
+            boolean ok = sel.length == pickNeed;
+            btnPickOk.setEnabled(ok);
+            btnPickOk.setAlpha(ok ? 1.0f : 0.45f);
+        }
+        if (btnDone != null) {
+            btnDone.setEnabled(false);
+            btnDone.setAlpha(0.45f);
+        }
+    }
+
+    /** 选点模式「确定」：把选中的点写成本场必过点并存草稿 */
+    private void confirmPick() {
+        if (!picking) {
+            return;
+        }
+        int[] sel = view.pickSelected();
+        if (sel.length != pickNeed) {
+            Toast.makeText(this, "还要再选 " + (pickNeed - sel.length) + " 个打卡点", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        leavePickMode();
+        pickBefore = new int[0];
+        applyMust(sel, "手动选择了");
+        try {
+            RouteStore.saveDraft(this, view.strokeList(), pair);
+        } catch (Throwable th) {
+            android.util.Log.i("LedaoTester", "[存档] 规划草稿没存上：" + Err.one(th));
+        }
+        refresh();
+        Toast.makeText(this, "已手动选择 " + pair.length + " 个必过打卡点：" + briefPair(), Toast.LENGTH_LONG).show();
+    }
+
+    /** 选点模式「取消」：恢复进选点前的必过点 */
+    private void cancelPick() {
+        if (!picking) {
+            return;
+        }
+        int[] back = pickBefore == null ? new int[0] : pickBefore.clone();
+        pickBefore = new int[0];
+        leavePickMode();
+        pair = back;
+        view.setMustPass(pair);
+        refresh();
+    }
+
+    /** 选点模式「清空重选」：只清空当前选中，不退出 */
+    private void clearPick() {
+        if (!picking) {
+            return;
+        }
+        view.setPickSelected(new int[0]);
+        refreshPickBar();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (picking) {
+            cancelPick();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     /** 把画的那条线过一遍：buildStrict（不改形）+ 各项口径，结论写进 pair / blockWhy */
     private void refresh() {
         if (tvInfo == null) {
+            return;
+        }
+        if (picking) {
+            refreshPickBar();
             return;
         }
         blockWhy = "";
@@ -436,22 +710,10 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
             }
         }
 
-        /* 3) 上一场用过的点：只做提示，不再拦截（v5.0.31：点少的学校允许同一组） */
+        /* 3) 上一场用过的点：只做中性提示 —— v5.0.31 起同点/同线允许，v5.0.49 起抽点也不再避开 */
         if (pair.length > 0 && used.has()) {
-            if (RouteUsed.samePair(pair, used.cp)) {
-                sb.append(String.format(Locale.US, "\n· 上一场用的是 %s，本场同组（允许）",
-                        used.brief()));
-            } else {
-                int changed = 0;
-                for (int i = 0; i < used.cp.length; i++) {
-                    if (!RouteUsed.in(pair, used.cp[i])) {
-                        changed++;
-                    }
-                }
-                sb.append(String.format(Locale.US, "\n· 上一场用的是 %s，本场换了 %d 个点%s",
-                        used.brief(), Integer.valueOf(changed),
-                        changed < used.cp.length ? "（点表不够换全，只换了一部分）" : " ✓"));
-            }
+            sb.append(String.format(Locale.US, "\n· 上一场用的是 %s（本场同组 / 同线都允许）",
+                    used.brief()));
         }
 
         /* 4) 与上一场线形：只做提示，不再拦截（v5.0.31：场地小的学校允许同一条线） */
@@ -477,7 +739,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
                 }
             }
             if (far > 2000.0d) {
-                blockWhy = String.format(Locale.US, "#%d 离起点 %.0f m（超过 2 km）—— 起跑点挪近一点，或者点「刷新点」换一组",
+                blockWhy = String.format(Locale.US, "#%d 离起点 %.0f m（超过 2 km）—— 起跑点挪近一点，或点「刷新点」/「手动选择打卡点」换一组",
                         Integer.valueOf(farIdx + 1), Double.valueOf(far));
             } else {
                 sb.append(String.format(Locale.US, "\n· 必过点离起点最远 %.0f m（2 km 内）✓", Double.valueOf(far)));
@@ -641,7 +903,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
     /**
      * 进场就把本场必过点选好：
      *   1) 存档里已经把这一场选好且个数没变 → 沿用（退出再进来不会自己换）；
-     *   2) 否则按规则重抽，**优先避开上一场报过的那几个**（点少时允许相同，v5.0.31 起不拦截）。
+     *   2) 否则按本校规则随机抽（★ v5.0.49 起不再避开上一场用过的点，所有本跑区点平等）。
      */
     private void pickMust(int[] saved) {
         List<double[]> all = view.checkpoints();
@@ -682,12 +944,12 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
 
     /**
      * 从本校点表里随机抽 need 个必过点 —— 要随机，但一组点得「连得起来」：
-     *   1) 先在**没被上一场用过**的点里随机挑一个锚（优先避开上一场；点少时允许相同）；
+     *   1) 在本跑区全部点里随机挑一个锚（★ v5.0.49：不再避开上一场用过的点，同点也允许）；
      *   2) 剩下的从**离锚最近的一小撮**里随机取（窗口 = need-1 + 3 个），
      *      于是一组点总落在同一片地上，画一条线走过去就能全踩到；
      *      纯均匀随机在点表有几十个点、或者学校有多个校区时很容易抽出一东一西，
      *      那条线根本画不合法（过点 25 m、里程区间、不出跑区三条互相顶）。
-     *   3) 窗口里的点还不够（点本来就少）才把上一场那几个补回来 —— 换不全时允许部分换。
+     *   3) 窗口里的点还不够（点本来就少）就按池内顺序补齐。
      *
      * @param need 本校这一场要几个（rule.mustCount()，已按点表大小截过）
      * @return 升序下标（cps 里的序号）
@@ -718,26 +980,16 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
             /* ★ v5.0.27：本区点不够就只在本区点里抽（不混别条跑区的点），个数随本区点数截断 */
             need = pool.length;
         }
-        ArrayList<Integer> free = new ArrayList<Integer>();
-        ArrayList<Integer> old = new ArrayList<Integer>();
-        for (int k = 0; k < pool.length; k++) {
-            int i = pool[k];
-            if (used.has() && RouteUsed.in(used.cp, i)) {
-                old.add(Integer.valueOf(i));
-            } else {
-                free.add(Integer.valueOf(i));
-            }
-        }
-        /* 1) 锚：优先在「这一场还没用过」的点里挑（点少时允许与上一场相同） */
-        ArrayList<Integer> from = free.isEmpty() ? old : free;
-        int anchor = from.get(rnd.nextInt(from.size())).intValue();
+        /* 1) 锚：本跑区全池平等随机（★ v5.0.49：不再避开上一场用过的点） */
+        int anchor = pool[rnd.nextInt(pool.length)];
         ArrayList<Integer> pick = new ArrayList<Integer>();
         pick.add(Integer.valueOf(anchor));
         /* 2) 锚 → 其余点按距离排，±15% 抖动让「最近那一撮」每次次序略有不同 */
         ArrayList<Integer> rest = new ArrayList<Integer>();
-        for (int i = 0; i < from.size(); i++) {
-            if (from.get(i).intValue() != anchor) {
-                rest.add(from.get(i));
+        for (int k = 0; k < pool.length; k++) {
+            int i = pool[k];
+            if (i != anchor) {
+                rest.add(Integer.valueOf(i));
             }
         }
         int m = rest.size();
@@ -769,13 +1021,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         for (int i = 0; i < cand.size() && pick.size() < need; i++) {
             pick.add(rest.get(cand.get(i).intValue()));
         }
-        /* 3) 还差 → 上一场那几个补齐，再不行点表里随便补 */
-        for (int i = 0; i < old.size() && pick.size() < need; i++) {
-            Integer idx = old.get(i);
-            if (!pick.contains(idx)) {
-                pick.add(idx);
-            }
-        }
+        /* 3) 还差 → 池内剩下的补齐 */
         for (int i = 0; i < pool.length && pick.size() < need; i++) {
             Integer idx = Integer.valueOf(pool[i]);
             if (!pick.contains(idx)) {
@@ -813,8 +1059,7 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
         }
         android.util.Log.i("LedaoTester", "[规划] " + why + "必过打卡点 " + pair.length + " 个（"
                 + (rule == null ? "没有本校规则，按 2" : rule.mustWhy()) + "）："
-                + (sb.length() == 0 ? "无（点表空的）" : sb.toString())
-                + (used.has() ? "｜上一场是 " + used.brief() : ""));
+                + (sb.length() == 0 ? "无（点表空的）" : sb.toString()));
     }
 
     private static boolean usable(int[] idx, int n) {
@@ -852,6 +1097,10 @@ public final class RouteSketchActivity extends Activity implements SketchView.Li
     private void refreshCheckpoints() {
         if (refreshing) {
             return;
+        }
+        /* ★ v5.0.49：刷新点表会换掉下标 —— 正在选点就先退出（恢复原必过点），别拿旧下标对新点表 */
+        if (picking) {
+            cancelPick();
         }
         String ident = AppPrefs.sp(this).getString("ident", "");
         if (ident == null || ident.trim().length() == 0) {

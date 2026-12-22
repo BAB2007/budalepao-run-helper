@@ -32,6 +32,12 @@ public final class SketchView extends View {
         void onStroke(int strokeCount, int pointCount, double lengthM, int cpHit, int cpTotal);
 
         void onTapEmpty();
+
+        /** ★ v5.0.49：选点模式下点中了一个可选的本跑区打卡点（cps 下标） */
+        void onPickPoint(int idx);
+
+        /** ★ v5.0.49：选点模式下点到的是本跑区之外的打卡点（不可选） */
+        void onPickNotInZone();
     }
 
     private static final float SAMPLE_PX = 6.0f;
@@ -49,11 +55,22 @@ public final class SketchView extends View {
     private int[] cpAt = new int[0];
     /** 上一场用过的那几个打卡点（下标）—— ★ v5.0.20 起**只当内部参考，不再画任何标记** */
     private int[] usedIdx = new int[0];
-    /** 刚点亮的那一个：做一个 700 ms 的扩散光晕，顺便震一下手 */
+    /** 刚点亮的那一个：做一个 700 ms 的扩散光晕（★ v5.0.49 起不再震动） */
     private int pulseIdx = -1;
     private long pulseStartMs;
     /** 必过打卡点（在 cps 里的下标），由 RouteSketchActivity 按规则随机抽 */
     private int[] must = new int[0];
+
+    /** ★ v5.0.49：手动选点模式 —— 单指点击只选点不画线；双指仍可缩放平移 */
+    private boolean picking;
+    /** 选点模式下可点的本跑区打卡点（cps 下标） */
+    private int[] pickPool = new int[0];
+    /** 选点模式下当前已选中的打卡点 */
+    private int[] pickSel = new int[0];
+    /** 本场要选几个 */
+    private int pickNeed = 2;
+    private float pickDownX, pickDownY;
+    private boolean pickMoved;
 
     private final Paint pBg = new Paint();
     private final Paint pTile = new Paint(2);
@@ -84,6 +101,11 @@ public final class SketchView extends View {
     private final Paint pMustTag = new Paint(1);
     private final Paint pHint = new Paint(1);
     private final Paint pZone = new Paint(1);
+    /* ★ v5.0.49：手动选点模式里「本跑区可点但还没选」的圆标 */
+    private final Paint pPickFill = new Paint(1);
+    private final Paint pPickRing = new Paint(1);
+    private final Paint pPickNum = new Paint(1);
+    private final Paint pPickName = new Paint(1);
 
     private final TileCache tiles;
     private Campus campus;
@@ -193,6 +215,19 @@ public final class SketchView extends View {
         pZone.setStyle(Paint.Style.STROKE);
         pZone.setStrokeWidth(dp(1.5f));
         pZone.setPathEffect(new DashPathEffect(new float[]{dp(9.0f), dp(7.0f)}, 0.0f));
+        /* 手动选点模式：白底墨边大圆，一眼看出「这个点能点」 */
+        pPickFill.setColor(Mbe.CREAM);
+        pPickRing.setColor(Mbe.INK);
+        pPickRing.setStyle(Paint.Style.STROKE);
+        pPickRing.setStrokeWidth(dp(2.4f));
+        pPickNum.setColor(Mbe.INK);
+        pPickNum.setTextSize(dp(10.5f));
+        pPickNum.setTextAlign(Paint.Align.CENTER);
+        pPickNum.setFakeBoldText(true);
+        pPickName.setColor(Mbe.INK);
+        pPickName.setTextSize(dp(9.0f));
+        pPickName.setTextAlign(Paint.Align.CENTER);
+        pPickName.setFakeBoldText(true);
         setBackgroundColor(Color.parseColor("#F7EFDD"));
     }
 
@@ -215,6 +250,11 @@ public final class SketchView extends View {
         this.cpAt = new int[this.cps.size()];
         for (int i = 0; i < this.cpAt.length; i++) {
             this.cpAt[i] = -1;
+        }
+        /* 点表换了一份（刷新点 / 重进界面）：旧下标的选点状态一律作废 */
+        if (!this.picking) {
+            this.pickPool = new int[0];
+            this.pickSel = new int[0];
         }
         if (c != null && c.has()) {
             this.centerLat = c.centerLat();
@@ -247,7 +287,7 @@ public final class SketchView extends View {
         return s == null ? "" : s.trim();
     }
 
-    /** 上一场用过的那几个点：抽点时会避开（画面上不再区分，见 drawCps 的注释） */
+    /** 上一场用过的那几个点：只留作内部参考（★ v5.0.49 起抽点不再避开，画面上也不区分） */
     public void setUsed(int[] idx) {
         this.usedIdx = idx == null ? new int[0] : idx.clone();
         invalidate();
@@ -354,6 +394,86 @@ public final class SketchView extends View {
             }
         }
         return n;
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    //  ★ v5.0.49：手动选择打卡点模式
+    // ──────────────────────────────────────────────────────────────
+
+    /**
+     * 进入 / 退出手动选点模式。
+     *
+     * @param on       true = 进入（单指点击选点、不画线；双指仍可缩放平移）
+     * @param pool     可选的打卡点（本跑区，cps 下标）；空 = 没得选
+     * @param need     本场要选几个
+     * @param selected 进入时的初始选中（通常就是当前必过点；不在 pool 里的会被丢掉）
+     */
+    public void setPickMode(boolean on, int[] pool, int need, int[] selected) {
+        this.picking = on;
+        this.pickPool = pool == null ? new int[0] : pool.clone();
+        this.pickNeed = need > 0 ? need : 1;
+        this.pickSel = selected == null ? new int[0] : selected.clone();
+        this.pickMoved = false;
+        if (on) {
+            /* 进选点模式前万一手指还按着：把半截笔画收掉，别让它悬在那儿 */
+            this.cur = null;
+            filterPickSel();
+        }
+        invalidate();
+    }
+
+    public boolean isPicking() {
+        return this.picking;
+    }
+
+    public int getPickNeed() {
+        return this.pickNeed;
+    }
+
+    /** 当前选中的下标（升序、去重后） */
+    public int[] pickSelected() {
+        return this.pickSel.clone();
+    }
+
+    public void setPickSelected(int[] sel) {
+        this.pickSel = sel == null ? new int[0] : sel.clone();
+        filterPickSel();
+        invalidate();
+    }
+
+    /** 选中集合只保留「可选的池内点」 */
+    private void filterPickSel() {
+        java.util.ArrayList<Integer> out = new java.util.ArrayList<Integer>();
+        for (int k = 0; k < pickSel.length; k++) {
+            int i = pickSel[k];
+            if (inPickPool(i) && !out.contains(Integer.valueOf(i))) {
+                out.add(Integer.valueOf(i));
+            }
+        }
+        java.util.Collections.sort(out);
+        int[] arr = new int[out.size()];
+        for (int k = 0; k < arr.length; k++) {
+            arr[k] = out.get(k).intValue();
+        }
+        this.pickSel = arr;
+    }
+
+    private boolean inPickPool(int idx) {
+        for (int k = 0; k < pickPool.length; k++) {
+            if (pickPool[k] == idx) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isPickSel(int idx) {
+        for (int k = 0; k < pickSel.length; k++) {
+            if (pickSel[k] == idx) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean hasPos() {
@@ -546,30 +666,18 @@ public final class SketchView extends View {
                 }
             }
         }
-        /* 刚点亮的那一个：震一下 + 光晕扩散，让人一眼知道「这一下踩到了」 */
+        /* 刚点亮的那一个：只做光晕扩散（★ v5.0.49 起踩点不震动，保持静默） */
         for (int c = 0; c < n; c++) {
             boolean was = c < cpHit.length && cpHit[c];
             if (hit[c] && !was) {
                 this.pulseIdx = c;
                 this.pulseStartMs = System.currentTimeMillis();
-                buzz();
                 invalidate();
                 break;
             }
         }
         cpHit = hit;
         cpAt = at;
-    }
-
-    /** 点亮时轻轻震一下（没有振动权限 / 没有马达就算了，不影响画线） */
-    private void buzz() {
-        try {
-            Object svc = getContext().getSystemService(android.content.Context.VIBRATOR_SERVICE);
-            if (svc instanceof android.os.Vibrator) {
-                ((android.os.Vibrator) svc).vibrate(28L);
-            }
-        } catch (Throwable unused) {
-        }
     }
 
     /** 光晕动画推进：700 ms 内一直重绘，画完就停（不常驻刷新） */
@@ -711,14 +819,17 @@ public final class SketchView extends View {
     }
 
     private void drawCps(Canvas canvas) {
+        if (this.picking) {
+            drawPickCps(canvas);
+            return;
+        }
         /* 三档，一层压一层：
              ① 本场没选中的点 —— 灰褐小点，静默：线从旁边过也不亮，长得全都一样
              ② 本场必过、还没踩 —— 橙红大点 + 白圈 + 光晕 + 「必过」+ 名字（最显眼的标识）
              ③ 本场必过、已踩到 —— 亮绿 + ✓ + 名字
            这一场的考点就 ②③ 那几个，其余一律不参与。
            ★ v5.0.20：不再给「上一场用过的点」单独上灰底 + 「已用」——
-             那只是抽点时内部要避开的参考，画在地图上是多余的差异，
-             用户看到一半灰一半彩只会问「为什么这几个不一样」。 */
+             那只是内部参考（v5.0.49 起连抽点都不再避开），画在图上只会让人问「为什么这几个不一样」。 */
         for (int pass = 0; pass < 3; pass++) {
             for (int i = 0; i < cps.size(); i++) {
                 double[] cp = cps.get(i);
@@ -769,6 +880,62 @@ public final class SketchView extends View {
                     canvas.drawCircle(x, y, dp(7.0f), pIdleFill);
                     canvas.drawCircle(x, y, dp(7.0f), pIdleRing);
                     canvas.drawText(String.valueOf(i + 1), x, y + dp(3.0f), pIdleNum);
+                }
+            }
+        }
+    }
+
+    /**
+     * ★ v5.0.49：选点模式的地图画法。
+     *   · 本跑区的点放大成可点圆标：未选 = 白底墨边 + 编号 + 名字；已选 = 橙红「已选」大点
+     *   · 其它跑区的点照旧灰褐小点（点它们会提示「不属于本跑区」）
+     */
+    private void drawPickCps(Canvas canvas) {
+        for (int i = 0; i < cps.size(); i++) {
+            double[] cp = cps.get(i);
+            if (cp == null || cp.length < 2 || inPickPool(i)) {
+                continue;
+            }
+            float x = px(cp[0], cp[1]);
+            float y = py(cp[0], cp[1]);
+            canvas.drawCircle(x, y, dp(7.0f), pIdleFill);
+            canvas.drawCircle(x, y, dp(7.0f), pIdleRing);
+            canvas.drawText(String.valueOf(i + 1), x, y + dp(3.0f), pIdleNum);
+        }
+        /* 未选先画、已选后画 —— 选中的压在没选的上面，别被盖住 */
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < pickPool.length; k++) {
+                int i = pickPool[k];
+                if (i < 0 || i >= cps.size()) {
+                    continue;
+                }
+                double[] cp = cps.get(i);
+                if (cp == null || cp.length < 2) {
+                    continue;
+                }
+                boolean sel = isPickSel(i);
+                if ((pass == 1) != sel) {
+                    continue;
+                }
+                float x = px(cp[0], cp[1]);
+                float y = py(cp[0], cp[1]);
+                String nm = nameOf(i);
+                if (sel) {
+                    canvas.drawCircle(x, y, dp(19.0f), pMustHalo);
+                    canvas.drawCircle(x, y, dp(12.5f), pMustFill);
+                    canvas.drawCircle(x, y, dp(12.5f), pMustRing);
+                    canvas.drawText(String.valueOf(i + 1), x, y + dp(4.2f), pMustNum);
+                    canvas.drawText("已选", x, y - dp(17.0f), pMustTag);
+                    if (nm.length() > 0) {
+                        canvas.drawText(nm, x, y + dp(23.0f), pMustTag);
+                    }
+                } else {
+                    canvas.drawCircle(x, y, dp(13.5f), pPickFill);
+                    canvas.drawCircle(x, y, dp(13.5f), pPickRing);
+                    canvas.drawText(String.valueOf(i + 1), x, y + dp(4.0f), pPickNum);
+                    if (nm.length() > 0) {
+                        canvas.drawText(nm, x, y + dp(24.0f), pPickName);
+                    }
                 }
             }
         }
@@ -845,6 +1012,9 @@ public final class SketchView extends View {
             handlePinch(e);
             return true;
         }
+        if (this.picking) {
+            return handlePickTouch(e);
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (getParent() != null) {
@@ -916,6 +1086,8 @@ public final class SketchView extends View {
         if (!pinching) {
             pinching = true;
             userMoved = true;
+            /* ★ v5.0.49：两指缩放后剩下的那一根手指抬起不算「点选」 */
+            pickMoved = true;
             cur = null;
             pinchDist = dist;
             pinchZoom = zoom;
@@ -939,5 +1111,96 @@ public final class SketchView extends View {
         if (e.getActionMasked() == MotionEvent.ACTION_POINTER_UP) {
             pinching = false;
         }
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    //  ★ v5.0.49：手动选点模式的触摸 —— 单指轻点选点，拖动不画线；两指照旧缩放平移
+    // ──────────────────────────────────────────────────────────────
+
+    private boolean handlePickTouch(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                pickDownX = e.getX();
+                pickDownY = e.getY();
+                pickMoved = false;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!pickMoved) {
+                    float dx = e.getX() - pickDownX;
+                    float dy = e.getY() - pickDownY;
+                    float slop = dp(10.0f);
+                    if ((dx * dx) + (dy * dy) > slop * slop) {
+                        pickMoved = true;
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                if (!pickMoved && listener != null) {
+                    int hit = pickHitAt(e.getX(), e.getY());
+                    if (hit >= 0) {
+                        listener.onPickPoint(hit);
+                    } else if (anyCpAt(e.getX(), e.getY()) >= 0) {
+                        listener.onPickNotInZone();
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    /** 屏幕点 (x,y) 落在哪个「可选的」打卡点上（28 dp 内取最近）；没有 = -1 */
+    private int pickHitAt(float x, float y) {
+        int best = -1;
+        float bd = dp(28.0f);
+        for (int k = 0; k < pickPool.length; k++) {
+            int i = pickPool[k];
+            if (i < 0 || i >= cps.size()) {
+                continue;
+            }
+            double[] cp = cps.get(i);
+            if (cp == null || cp.length < 2) {
+                continue;
+            }
+            float dx = px(cp[0], cp[1]) - x;
+            float dy = py(cp[0], cp[1]) - y;
+            float d = (float) Math.sqrt((dx * dx) + (dy * dy));
+            if (d <= bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /** 屏幕点 (x,y) 落在任意一个打卡点上（22 dp 内取最近）—— 用来区分「点了别区的点」和「点了空白」 */
+    private int anyCpAt(float x, float y) {
+        int best = -1;
+        float bd = dp(22.0f);
+        for (int i = 0; i < cps.size(); i++) {
+            double[] cp = cps.get(i);
+            if (cp == null || cp.length < 2) {
+                continue;
+            }
+            float dx = px(cp[0], cp[1]) - x;
+            float dy = py(cp[0], cp[1]) - y;
+            float d = (float) Math.sqrt((dx * dx) + (dy * dy));
+            if (d <= bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        return best;
     }
 }
